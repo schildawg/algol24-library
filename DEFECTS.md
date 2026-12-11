@@ -387,6 +387,87 @@ one, and `this.Ping` names the method.
 
 ## Hazards
 
+### H-5 — an installed shim outranks the one beside the program, so `./test.sh` does not test this library's C
+
+**Status:** recorded 2026-12-11 on 0.5.7. A hazard rather than a defect:
+**[FUN-017] specifies this order and names this exact consequence.** The
+compiler has nothing to fix; the library has to defend itself, and currently
+cannot. `PROPOSAL-SHIM-RESOLUTION.md` asks for the one thing that would let it.
+
+**Measured.** `libmathffi.so` rebuilt from this repository's own `mathffi.c`
+with `alg_libmath_round` returning `999999`, then:
+
+```console
+$ ./build.sh && algc --test math.a24
+All 78 tests passed.
+
+$ algvm --test math.a24
+All 78 tests passed.
+```
+
+⚠️ **`Round` was wrong by five orders of magnitude and the 78 tests covering it
+passed on both processors.** `build.sh` writes the shims; the tests resolve the
+**installed** ones and never reach them. The C half of every unit here is
+ungated.
+
+#### What the specification says
+
+[FUN-017]: a library name is searched "beside the **running binary** first,
+then in an **installed library** if there is one, then in the **working
+directory**, and only then wherever the operating system itself looks." And it
+states the pairing outright:
+
+> ⚠️ **The working directory is last of ours rather than second** … the reason
+> is that this rule arrived a release after the other: placing it second would
+> change which file an existing program opens, where placing it last can only
+> turn a failure into a success. A unit taken from the working directory may
+> therefore pair with a shim taken from an install — which needs a name
+> duplicated in both places to happen at all.
+
+So the ordering is deliberate and the reason is sound. ⚠️ **What triggered it
+here was a packaging change, not a code change.** That precondition — "a name
+duplicated in both places" — was absent under `algc` until recently: measured
+2026-11-12 at 0.3.2, the `algol24` formula shipped **0** shared objects. At
+0.5.7 it ships **8**. Nothing in the compiler or this repository changed; a
+formula gained eight files and a sound gate became decorative.
+
+#### Nothing redirects it
+
+Tried on 0.5.7 against a working-directory `libmathffi.so` holding a symbol
+neither bundle has:
+
+| | |
+| --- | --- |
+| `DYLD_LIBRARY_PATH="$PWD"` | `No foreign symbol 'alg_libmath_probe' in 'libmathffi.so'.` |
+| `DYLD_FALLBACK_LIBRARY_PATH="$PWD"` | the same |
+| `ALGOL24_LIB="$PWD"` | the same |
+| an **absolute path** in the `in` clause | **resolves** |
+
+The absolute path works and cannot be used: an `in` clause takes a string
+literal [FUN-014] and cannot ask what directory it is in, which is the same
+wall that put `.so` on every platform and stopped `graph` naming SDL's own
+file.
+
+#### How the library defends against it — and cannot, yet
+
+⚠️ **There is no defence available today, which is why this entry exists
+rather than a fix.** The honest options are both poor:
+
+- **Make the gate fail loudly instead of passing blindly.** `build.sh` can
+  stamp a known symbol into a shim and `test.sh` assert the resolved library
+  carries it. That converts a false pass into an explicit error. It does not
+  make the tests run against the local C — they still would not — it only stops
+  them claiming to.
+- **Point the suite at a source-built processor**, which was proposed and
+  declined: it makes the standard test command depend on a compiler build tree,
+  outside this repository's remit, and does not help either, since `algc`
+  resolves the same installed shims.
+
+⚠️ **Until one of those is in place, treat a green `./test.sh` as covering the
+Algol-24 half only.** The verification recorded in `CLAUDE.md` through library
+v0.3.1 predates the bundling and does cover the C; the 0.4.1 entry cannot be
+confirmed either way.
+
 ### H-4 — unbounded recursion ends the process with a signal, and takes buffered output with it
 
 **Status:** recorded 2026-11-12 on 0.3.2, while designing `reflect`. A hazard

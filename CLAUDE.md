@@ -357,14 +357,63 @@ match the wrappers.
    (H-1). A wrapper is compiled against SDL's real headers, so a mismatch is a
    compile error instead of a plausible wrong number.
 
-## The bytecode machine is a separate install, and it carries its own copy
+## Both processors install a copy of this library, and resolve it first
+
+⚠️ ⚠️ **`./test.sh` DOES NOT TEST THIS LIBRARY'S OWN C, and has not since the
+`algol24` formula began bundling shims.** Measured 2026-12-11 on 0.5.7:
+`libmathffi.so` was rebuilt locally with `alg_libmath_round` returning
+`999999`, and `math`'s suite answered **All 78 tests passed** under `algc`
+*and* under `algvm`. `build.sh` produces the shims; the tests then resolve
+against the **installed** ones and never see them. The C half of every unit is
+ungated until this is fixed.
+
+⚠️ **It is a HAZARD and not a defect: [FUN-017] specifies this order and names
+this exact consequence** — "a unit taken from the working directory may
+therefore pair with a shim taken from an install". The ordering is deliberate
+and the reason is good, so the compiler has nothing to fix. `DEFECTS.md` **H-5**
+records it; `PROPOSAL-SHIM-RESOLUTION.md` asks for the one narrow thing that
+would let this library defend itself, an opt-in redirect that changes what no
+existing program resolves. ⚠️ **What triggered it was a packaging change rather
+than a code change** — the rule needs "a name duplicated in both places", and
+that became true when the formula started bundling shims.
+
+⚠️ **This file said the opposite until 2026-12-11, and the claim was true when
+it was written.** It read: "The `algol24` formula ships **no** `.so` at all,
+which is the whole reason `algc` never meets any of this and `algvm` always
+will." Measured on 2026-11-12 at 0.3.2 that was correct — `algol24` shipped
+**0** shared objects. At 0.5.7 it ships **8**:
+
+```console
+$ ls /opt/homebrew/Cellar/algol24/0.5.7/libexec/lib/*.so | wc -l
+       8
+```
+
+So what was an `algvm`-only hazard is now **both processors'**, and a sentence
+that was a measurement became a falsehood without anybody editing it. ⚠️ **A
+claim here about what a formula ships has a shelf life; re-measure it rather
+than reading it.**
+
+⚠️ **Nothing redirects it.** Tried on 0.5.7 against a working-directory
+`libmathffi.so` holding a symbol the bundle lacks: `DYLD_LIBRARY_PATH`,
+`DYLD_FALLBACK_LIBRARY_PATH` and `ALGOL24_LIB` all still answer
+`No foreign symbol`. Only an **absolute path** in the `in` clause reaches it —
+and an `in` clause takes a string literal and cannot ask what host it is on, so
+there is no library-side fix. The precedence is the compiler's to change.
+
+⚠️ **What this does to a verification claim in this file.** The green suites
+recorded through library v0.3.1 ran on `algc` 0.3.2, when the formula shipped
+no `.so`, so those did exercise the local C and stand. The 0.4.1 check recorded
+on 2026-11-14 **cannot now be confirmed either way** — that version is
+uninstalled and it is not known when the bundling began. Read it as covering
+the Algol-24 half only.
+
+### The bytecode machine is still its own install
 
 ⚠️ **`algvm` is its own Homebrew formula and it bundles a snapshot of THIS
-library.** Checked 2026-11-12 on 0.3.2:
-`/opt/homebrew/Cellar/algol24-vm/0.3.2/libexec/lib/` holds the units,
+library.** Checked 2026-11-12 on 0.3.2 and still so at 0.5.7:
+`/opt/homebrew/Cellar/algol24-vm/<version>/libexec/lib/` holds the units,
 `REFERENCE.md`, `graphfont.hex`, `beep.wav` **and every `lib*ffi.so`**. The
-`algol24` formula ships **no** `.so` at all, which is the whole reason `algc`
-never meets any of this and `algvm` always will.
+`algol24` formula now holds the same, which is the change above.
 
 ⚠️ **The two kinds of file resolve in OPPOSITE orders, and that is the fault.**
 Measured 2026-11-14 on 0.3.2:
@@ -603,7 +652,34 @@ number formatting in 0.1.6. ⚠️ **A proposal is not a record of what shipped:
 each says what this library wanted, the compiler decided, and where the two
 differ the document says so at its top.
 
-Two live documents sit in the root rather than in `finished/`:
+Five live documents sit in the root rather than in `finished/`. Three are new
+as of 2026-12-11 and none of their work is done:
+
+- `PROPOSAL-MATH.md` is **`prism`'s ask to this library** rather than an ask to
+  the core — eleven `math` functions, each one `prism` wrote for itself, plus
+  typed `Min` and `Max`. Reviewed on 0.5.7 with the findings on top and the ask
+  left unedited: ten recommended, `EnsureRange` recommended as **`Clamp`**
+  instead, and the typed overloads declined because they would start warning on
+  32 positional call sites here — 10 of them in `REFERENCE.md` — where the
+  blocker is assignability rather than overload selection.
+- `PROPOSAL-TYPE-PARAMETERS.md` asks the core for what that implies:
+  `function Min (A : T, B : T) : T`, one type variable substituted at the call.
+  It is deliberately **not** a request that argument types decide overload
+  selection, which [EXP-013] refuses for a good reason — a type parameter fills
+  in one signature's result type and can never change which body runs. It would
+  retype `Abs`, `Sqr`, `Min` and `Max` and delete `prism`'s 101 casts.
+- `PROPOSAL-SHIM-RESOLUTION.md` is the most urgent of the three: until it
+  lands, **`./test.sh` does not test this library's C at all.** ⚠️ **It asks
+  for an opt-in redirect and deliberately NOT for a reordering** — [FUN-017]
+  specifies install-before-working-directory, names this consequence, and gives
+  a sound reason (second place would change which file an existing program
+  opens, where last place can only turn a failure into a success). A variable
+  nobody sets changes what no program resolves, which satisfies that objection
+  rather than arguing with it. The behavior itself is `DEFECTS.md` H-5, a
+  hazard. A first draft of the proposal presented the mechanism as a discovery
+  and asked for the refused reordering; both are corrected in it.
+
+And the two older ones:
 
 - `PROPOSAL-REFLECTION.md` asked the core for **one thing** — a way to list a
   class's field table — and was **accepted, answered with considerably more,
