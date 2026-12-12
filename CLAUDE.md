@@ -676,14 +676,19 @@ outlives the decision — more than one has been re-read to answer "was this
 argued, or assumed?" `finished/README.md` says what each asked for and what
 became of it.
 
-Three of the five were asks made to the language project as a user of it, and
-all three were accepted — extension functions in 0.1.5, bitwise operators and
-number formatting in 0.1.6. ⚠️ **A proposal is not a record of what shipped:**
-each says what this library wanted, the compiler decided, and where the two
-differ the document says so at its top.
+Five of the seven were asks made to the language project as a user of it, and
+four were accepted — extension functions in 0.1.5, bitwise operators and
+number formatting in 0.1.6, reflection in 0.3.1. The fifth,
+`PROPOSAL-SHIM-RESOLUTION.md`, was **declined**, and belongs there for it:
+`finished/` is not a record of successes, and the ground a refusal rests on is
+what the next ask needs to know before it is written. ⚠️ **A proposal is not
+a record of what shipped:** each says what this library wanted, the compiler
+decided, and where the two differ the document says so at its top.
 
-Five live documents sit in the root rather than in `finished/`. Three are new
-as of 2026-12-11 and none of their work is done:
+Four live documents sit in the root rather than in `finished/`. Two of the five
+that were live earlier on 2026-12-11 moved to `finished/` the same day:
+`PROPOSAL-REFLECTION.md`, accepted, shipped in 0.3.1 with its unit built, and
+`PROPOSAL-SHIM-RESOLUTION.md`, declined. What is left:
 
 - `PROPOSAL-MATH.md` is **`prism`'s ask to this library** rather than an ask to
   the core — eleven `math` functions, each one `prism` wrote for itself, plus
@@ -691,64 +696,65 @@ as of 2026-12-11 and none of their work is done:
   left unedited: ten recommended, `EnsureRange` recommended as **`Clamp`**
   instead, and the typed overloads declined because they would start warning on
   32 positional call sites here — 10 of them in `REFERENCE.md` — where the
-  blocker is assignability rather than overload selection.
+  blocker is assignability rather than overload selection. ⚠️ **It is ON HOLD
+  as of 2026-12-11**, at the user's direction, while the way an ask is made
+  from here is reviewed. Nothing in the review is withdrawn and no code was
+  written against it.
 - `PROPOSAL-TYPE-PARAMETERS.md` asked the core for
-  `function Min (A : T, B : T) : T` and was **answered smaller, not refused.**
-  The core's `PROPOSAL-UNTYPED-ASSIGNMENT.md` found that [VAL-001]'s five
-  assignment contexts disagree — a parameter and a return already accept an
-  untyped expression where a declaration, an assignment and a field refuse it —
-  so making all five accept, with the guard the parameter context already
-  carries, retires the 101 casts with no new syntax. The type variable stays
-  available for a later demand. ⚠️ **Two of that document's open questions were
-  errors**, both now recorded in its Status block: refusing a mismatched `T`
-  would have broken working programs, and not checking the body is *required*
-  rather than merely cheapest, since `Abs` and `Sqr` do arithmetic on it.
-- `PROPOSAL-SHIM-RESOLUTION.md` was **declined**, for a recorded decision it
-  never found — the language can read no environment variable, so one honoured
-  for shims and unreachable from the module loader is the trap. ⚠️ **It also
-  stated two falsehoods**, both corrected in its Status block: `ALGOL24_LIB`
-  does **not** reach `.a24` units, and there **was** a library-side fix, namely
-  the first place in the order the document itself quoted. The core adopted
-  that document's own open question 2 instead — a word on stderr when a bare
-  name resolves past a file beside the program — as
-  `PROPOSAL-SHADOWED-LIBRARY.md`.
-- `DEFECTS.md` **L-7** came out of the core reviewing the first of those: a
-  declared return type is enforced by nothing, so a function declaring
-  `: Integer` can answer a String on all three processors. The library owes a
-  count of what a `[WARN]` would fire on here before it is made to raise.
-
-And the two older ones:
-
-- `PROPOSAL-REFLECTION.md` asked the core for **one thing** — a way to list a
-  class's field table — and was **accepted, answered with considerably more,
-  and shipped in 0.3.1.** Six built-ins and a method: `Fields (X)` [RT-031]
-  answers a Map from each field's name to its declared type, parent-first;
-  `TypeOf (X)` [RT-032] answers a type as a value, a class also answering its
-  `Name`, `Parent`, `Fields`, `Methods` and `Properties`; `Member` and
-  `Invoke` [RT-033] read and call by a computed name; `New` and `SetMember`
-  [RT-034] construct and write by one; and `T.Accepts (X)` [RT-035] is the
-  dynamic form of `is`. ⚠️ **The proposal's read-only boundary was reversed,
-  this library was wrong about it, and the reversal shipped** — calling and
-  writing by name are in, because overload selection is already a run-time
-  decision [EXP-013] and `alg_invoke` already dispatches by name. The
-  document's own Status block records all of this against what it asked, and
-  keeps the ask unedited.
-
-  **The unit over those built-ins is `reflect`, and it is written** —
-  `Describe` and `SameContent`, both extension functions with an `Any`
-  receiver, shipped in library v0.2.0. See the `reflect` notes below for the
-  three things in it that were not obvious, and `NOTES-REFLECTION.md` for what
-  was measured. ⚠️ **What is still NOT written is the serializer**, the third
-  of the three uses this proposal named: it needs a wire format and a
-  consumer-owned name-to-type registry, and
-  `NOTES-REFLECTION.md` §5 holds it as the one open decision with the argument
-  for building a `tasks` unit first and letting its framing decide the format.
+  `function Min (A : T, B : T) : T` and is **unanswered.** ⚠️ **It recorded an
+  answer that has since been withdrawn, and this file carried that answer as
+  settled fact.** The core's `PROPOSAL-UNTYPED-ASSIGNMENT.md` — which proposed
+  making all five of [VAL-001]'s assignment contexts accept an untyped
+  expression, retiring the 101 casts with no new syntax — is **not in the
+  compiler repository, tracked or untracked**, checked 2026-12-11; it was never
+  committed, and the work behind it was stopped as running against the
+  specification — the core's account of it rather than anything measured here. ⚠️ **A reply read from a working tree is not a decision**,
+  and two documents here cited one as though it were. What survives is what
+  was *measured* in this repository: two of this proposal's own open questions
+  were errors — refusing a mismatched `T` would have broken working programs,
+  and not checking the body is *required* rather than merely cheapest, since
+  `Abs` and `Sqr` do arithmetic on it — and the `of T` spelling it had not
+  found.
+- `DEFECTS.md` **L-7** came out of that same review: a declared return type is
+  enforced by nothing, so a function declaring `: Integer` can answer a String
+  on all three processors. Confirmed here on all three. The library owes a
+  count of what a `[WARN]` would fire on across this repository before it is
+  made to raise. ⚠️ **It outlived the reply that produced it**, which is the
+  argument for putting a finding in `DEFECTS.md` rather than inside a proposal.
 - `REPORT-CONCURRENCY.md` answers the core's `PROPOSAL-CONCURRENCY.md` and
   **asks for nothing.** It agrees with that document's conclusion and corrects
   four of its supporting claims — chiefly that subprogram re-entry works today
   via `ParamStr (0)` and argv dispatch, and that the 27.6 s figure which
   deferred it is the interpreted start-up rather than the spawn cost, which
-  measures 0.8 ms.
+  measures 0.8 ms. ⚠️ **It stays live because its subject reopened on
+  2026-12-11.** `PROPOSAL-CONCURRENCY.md` has since been **rejected**, which is
+  what this report argued for — but the core's new `PROPOSAL-THREADS.md` asks
+  for coroutines, virtual threads and carriers, and answers on its merits the
+  one ground §5 of this report **conceded**: that a feature one processor of
+  three has is not a feature of the language. Its answer is that all three
+  processors are C programs over one runtime. So §5's *"a core coroutine would
+  be an optimisation of something that already works"* is contested, by `prism`
+  evidence this report did not have — nineteen fields of hand-written resume
+  state, a 115-line `case` that only remembers which line comes next, and two
+  hitches of 0.5 s and 4.2 s inside call trees no bookkeeping reaches.
+
+And `NOTES-REFLECTION.md`, which is notes rather than a proposal and holds one
+open decision of its own: **the serializer**, the third of the three uses
+`finished/PROPOSAL-REFLECTION.md` named and the only one unbuilt. It needs a
+wire format and a consumer-owned name-to-type registry, and §5 there argues for
+building a `tasks` unit first and letting its framing decide the format.
+⚠️ **`PROPOSAL-THREADS.md` bears on that argument too**, since a `tasks` unit
+over spawned programs and one over language threads would not frame a payload
+the same way.
+
+⚠️ **The reflection built-ins are current knowledge even though their proposal
+is finished.** `Fields` [RT-031], `TypeOf` [RT-032], `Member` and `Invoke`
+[RT-033], `New` and `SetMember` [RT-034] and `T.Accepts` [RT-035] shipped in
+0.3.1; the unit over them is `reflect`, `Describe` and `SameContent`, library
+v0.2.0. The `reflect` notes below carry the three things in it that were not
+obvious, and `finished/PROPOSAL-REFLECTION.md` records the ask against what was
+decided — including that this library's read-only boundary was reversed and
+that it was wrong about it.
 
 ⚠️ **`fork` is hazardous in this library and the report says so.** The eight
 shims hold 25 static objects, and a forked child inherits SDL handles, `FILE`

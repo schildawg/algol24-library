@@ -18,9 +18,16 @@ Three kinds of thing, and the distinction matters:
 
 **Status:** open, confirmed here 2026-12-11 on 0.5.7. ⚠️ **Found by the core
 while reviewing this library's `PROPOSAL-TYPE-PARAMETERS.md`, not by any gate
-here** — it is written up in the compiler project's
-`PROPOSAL-UNTYPED-ASSIGNMENT.md`, and recorded here because it is a language
-fault this library's consumers can be bitten by.
+here**, and recorded here because it is a language fault this library's
+consumers can be bitten by.
+
+⚠️ **The document it was written up in is GONE, and the defect is not.** It
+was the compiler project's `PROPOSAL-UNTYPED-ASSIGNMENT.md`, which was never
+committed there and no longer exists, tracked or untracked — checked
+2026-12-11. The reproduction below was run **here**, on all three processors,
+which is why this entry still stands on its own evidence. That is the argument
+for copying a finding into this file rather than citing someone's draft for
+it.
 
 A function declares `: Integer` and answers a String, and every processor
 agrees:
@@ -449,8 +456,15 @@ one, and `this.Ping` names the method.
 
 **Status:** recorded 2026-12-11 on 0.5.7. A hazard rather than a defect:
 **[FUN-017] specifies this order and names this exact consequence.** The
-compiler has nothing to fix; the library has to defend itself, and currently
-cannot. `PROPOSAL-SHIM-RESOLUTION.md` asks for the one thing that would let it.
+compiler has nothing to fix; the library has to defend itself. ⚠️ **It now
+does, and the ask that would have made it unnecessary was declined.**
+`finished/PROPOSAL-SHIM-RESOLUTION.md` asked for an environment variable
+searched ahead of the installed library; the language cannot read one, which is
+a decision recorded in the compiler's own `finished/PROPOSAL-LIBRARY-PATH.md`.
+`test.sh` runs the processor from a copy beside the local shims instead —
+[FUN-017]'s **first** place, which is the sanctioned mechanism rather than a
+dodge, the same document keeping the install's `exec` from `libexec` precisely
+*"because that is what keeps `argv[0]` where the search starts from"*.
 
 **Measured.** `libmathffi.so` rebuilt from this repository's own `mathffi.c`
 with `alg_libmath_round` returning `999999`, then:
@@ -544,9 +558,13 @@ one. That is what stops this regressing quietly a second time — a symlink does
 not work either, being resolved, which the check would also catch.
 
 **What remains open is the diagnostic, not the gate.** Finding this cost a
-deliberate probe; the compiler project's `PROPOSAL-SHADOWED-LIBRARY.md` asks
-for a word on stderr when a bare name resolves past a file of that name sitting
-beside the program, which is what would make the next discovery cost one run.
+deliberate probe, where a word on stderr — when a bare name resolves past a
+file of that name sitting beside the program — would make the next discovery
+cost one run. ⚠️ **That is NOT on record as asked for, and this entry said it
+was.** It cited the compiler project's `PROPOSAL-SHADOWED-LIBRARY.md`, which
+was never committed there and no longer exists, tracked or untracked — checked
+2026-12-11. It survives only as open question 2 of
+`finished/PROPOSAL-SHIM-RESOLUTION.md`, unanswered.
 
 #### A second thing the wrapper does, which bit a test here
 

@@ -2,18 +2,26 @@
 
 **From:** the `algol24-library` project, as a user of the language
 
-**Status:** **ANSWERED SMALLER, and not refused.** The core replied the same
-day with `PROPOSAL-UNTYPED-ASSIGNMENT.md`, which solves the demand measured
-here without a type variable: [VAL-001]'s five assignment contexts do not agree
-with each other, a parameter and a return already accepting an untyped
-expression where a declaration, an assignment and a field refuse it. Make all
-five accept, with the guard the parameter context already carries, and the 101
-casts go. **The type variable is left open as a separate decision rather than
-declined** — if a later project measures a demand for a *statically* known
-result type, `of T` is still available.
+**Status:** **UNANSWERED, and live.** ⚠️ **This block recorded an answer
+that has since been withdrawn.** It read: *"ANSWERED SMALLER, and not
+refused"*, citing the core's `PROPOSAL-UNTYPED-ASSIGNMENT.md` — which proposed
+that [VAL-001]'s five assignment contexts be made to agree, a parameter and a
+return already accepting an untyped expression where a declaration, an
+assignment and a field refuse it, so that all five accept with the guard the
+parameter context already carries and the 101 casts go.
 
-⚠️ **The reply corrected three of this document's open questions, and two were
-errors rather than open questions.** Verified here on 0.5.7:
+Checked 2026-12-11, that file is **not in the compiler repository, tracked or
+untracked**; it was never committed, and the work behind it was stopped as
+running against the specification — which is the core's account of it, not a
+measurement taken here. So **the ask below stands open**, and
+nothing has been built here on the strength of the answer. ⚠️ **A reply read
+from a working tree is not a decision.** This block asserted one as fact, and
+`CLAUDE.md` repeated it.
+
+⚠️ **What survives is what was MEASURED here, not what was replied.** Three
+things came out of that review and were verified in this repository on 0.5.7,
+so they hold whoever said them — and two of them are errors in this document
+rather than open questions:
 
 - **Open question 1 had the conservative direction backwards.** It offered
   refusing a mismatched unification as "defensible and the conservative start".

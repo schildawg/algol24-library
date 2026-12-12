@@ -4,6 +4,24 @@
 **Responds to:** the core's `PROPOSAL-CONCURRENCY.md`, v0.2.5
 **Status:** a report, not an ask. Nothing here requests a language change.
 
+⚠️ **ITS SUBJECT REOPENED ON 2026-12-11, which is why this stays out of
+`finished/`.** The document it answers has since been **rejected** — the
+conclusion this report argued for — but the core's new `PROPOSAL-THREADS.md`,
+written the same day out of the `prism` port, asks for coroutines, virtual
+threads and carriers, and **answers on its merits the one ground §5 below
+conceded**: that a feature one processor of three has is not a feature of the
+language. Its answer is that all three processors are C programs over one
+runtime, `algol.c`, and a coroutine is a switch of C stacks inside it.
+
+⚠️ **So §5's "a core coroutine would be an optimisation of something that
+already works" is contested, by evidence this report did not have.** `prism`
+measures nineteen fields of hand-written resume state, a 115-line `case` whose
+only job is remembering which line comes next, and two hitches — 0.5 s and
+4.2 s in a single frame — inside call trees that no bookkeeping reaches. What
+§5 measured was a generator and a lazy tree walk: the cases bookkeeping *does*
+reach, with the recursion turned into an explicit stack by hand. Read §5
+against that before quoting it.
+
 The proposal asks for exactly one thing from this side:
 
 > What would reopen the built-in question is a measurement the library cannot
@@ -183,8 +201,8 @@ of instances is not, and nothing in the library will make it so — there is no
 reflection, only type introspection on instances [CLS-008], and
 `(42).ClassName` and `[1,2].ClassName` both fail by rule [TYP-009]. So the
 proposal's refusal of typed channels is right, and
-`PROPOSAL-REFLECTION.md` in this repository is the narrower ask that would
-close it.
+`finished/PROPOSAL-REFLECTION.md` in this repository is the narrower ask that
+would close it.
 
 > **Note added 2026-11-12, after this report was sent.** That last paragraph's
 > conclusion stands and its reason is now wrong. `PROPOSAL-REFLECTION.md` was

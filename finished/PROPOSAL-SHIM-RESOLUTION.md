@@ -2,22 +2,39 @@
 
 **From:** the `algol24-library` project, as a user of the language
 
-**Status:** **DECLINED, for a reason this document did not reach — and it
-contained two false statements.** The core replied the same day with
-`PROPOSAL-SHADOWED-LIBRARY.md`, which agrees the gate problem is real and worth
-acting on, declines the variable asked for here, and proposes **this document's
-own open question 2** instead: a word on stderr when a bare name resolves past
-a file of that name sitting beside the program.
+**Status:** **FINISHED — DECLINED, for a reason this document did not reach,
+and it contained two false statements.** The library-side fix is built, so
+there is no outstanding work on either side of it.
 
-⚠️ **The decline rests on a recorded decision this document never found.**
-`finished/PROPOSAL-LIBRARY-PATH.md` in the compiler project holds it: the
-language **cannot read an environment variable** — there is no `GetEnv`
-built-in — so one honoured by the runtime for shared objects would be
-unreachable from the module loader in `compiler/Parser.a24`, and one spelling
-meaning two different things for the two kinds of file is the trap rather than
-the convenience. This document's argument — that a variable nobody sets changes
-which file no program opens — is correct and answers a different objection than
-the one on record.
+⚠️ **The decline rests on a recorded decision this document never found, and
+that decision is committed.** `finished/PROPOSAL-LIBRARY-PATH.md` in the
+compiler project holds it: the language **cannot read an environment
+variable** — there is no `GetEnv` built-in — so one honoured by the runtime for
+shared objects would be unreachable from the module loader in
+`compiler/Parser.a24`, and one spelling meaning two different things for the
+two kinds of file is the trap rather than the convenience. That document
+dropped `ALGOL24_PATH` on exactly this ground and kept `ALGOL24_LIB` only
+because `graph` reads its glyph file itself rather than through a processor.
+This document's argument — that a variable nobody sets changes which file no
+program opens — is correct and answers a different objection than the one on
+record.
+
+⚠️ **The reply this Status block used to cite is GONE, and the claim it
+carried is withdrawn.** It read: *"The core replied the same day with
+`PROPOSAL-SHADOWED-LIBRARY.md`, which … proposes this document's own open
+question 2 instead."* Checked 2026-12-11, that file is **not in the compiler
+repository, tracked or untracked** — it was never committed. So the stderr
+diagnostic is **not on record as adopted**; it remains open question 2 below,
+unanswered. ⚠️ **A reply read from a working tree is not a decision**, and
+citing one as though it were is how this document came to assert something
+that no longer exists.
+
+⚠️ **The same recorded decision explains why `test.sh`'s copy is the
+sanctioned route rather than a trick.** `PROPOSAL-LIBRARY-PATH.md` says
+exec'ing from `libexec` stays *"because that is what keeps `argv[0]` where the
+search starts from"* — so where the processor is run from is the intended
+control over [FUN-017]'s first place, and running it from a copy beside the
+local shims uses the mechanism as designed.
 
 ⚠️ **Two statements here are false, verified on 0.5.7:**
 

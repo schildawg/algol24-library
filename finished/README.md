@@ -15,6 +15,22 @@ Nothing here is current. For what the library is now, see `../CLAUDE.md`,
 | `PROPOSAL-NUMBER-FORMATTING.md` | `Str` with a decimal count, because a library cannot round correctly from `Str`'s own output | **accepted**, shipped in 0.1.6; both of its open questions resolved as the document suggested |
 | `PLAN-STRINGS.md` | the `strings` unit's surface | **built**; its analysis missed that the core already had `ToUpper`/`ToLower`, which is recorded in the document and in `CLAUDE.md` |
 | `SKETCH-STREAMING.md` | file handles, reading, writing, seeking, records | **built**, all five groups; group 5 was `Buffer.PutDouble`, which this library declined to write so the core could specify the representation |
+| `PROPOSAL-REFLECTION.md` | one listable field table | **accepted and answered with far more** — six built-ins and a method, shipped in 0.3.1 [RT-031..RT-035]; this document's read-only boundary was reversed and it was wrong about it. The unit over them is `reflect`, library v0.2.0. The serializer it named is still unbuilt and is held in `NOTES-REFLECTION.md` §5, not here |
+| `PROPOSAL-SHIM-RESOLUTION.md` | `ALGOL24_LIB` searched ahead of the installed library, so a project could test its own shims | **declined**, for a decision recorded in the compiler's own `finished/PROPOSAL-LIBRARY-PATH.md` — the language cannot read an environment variable. The gate was fixed here instead, by running the processor from a copy beside the local shims. ⚠️ Two of its statements were false and its Status block names them |
+
+⚠️ **A DECLINED proposal belongs here as much as an accepted one.** This is
+not a record of successes — `PROPOSAL-SHIM-RESOLUTION.md` was refused, and the
+reasoning is worth more for it: the ground it was refused on is a constraint
+the language carries permanently, and the next ask that wants an environment
+variable needs to know it before it is written rather than after.
+
+⚠️ **And a reply read from somebody's working tree is not a decision.** Two
+of this library's proposals cited a core reply by filename — this one, and
+`../PROPOSAL-TYPE-PARAMETERS.md`, which is still live. **Neither reply was ever
+committed, and both files are now gone**, taking their answers with them; one
+of the two answers had been acted on in `CLAUDE.md` as settled fact. Both
+Status blocks now say so. ⚠️ **Cite a committed document, or quote the reply
+into this repository where it cannot evaporate.**
 
 ⚠️ **A proposal here is not a record of what shipped.** Each says what this
 library *asked for*; the compiler decided. Where the two differ the document

@@ -1,7 +1,10 @@
 # Proposal: the rest of `math`'s trigonometry, rounding and ranges
 
-**Status:** open. Written 2026-12-11 out of the `prism` port (schildawg's voxel
-engine, over SDL 3 and OpenGL ES), which has written each of these for itself.
+**Status:** **ON HOLD as of 2026-12-11**, at the user's direction, while the
+way an ask is made from here is reviewed. Nothing in the review below is
+withdrawn and no code was written against it. Written 2026-12-11 out of the
+`prism` port (schildawg's voxel engine, over SDL 3 and OpenGL ES), which has
+written each of these for itself.
 
 **Reviewed 2026-12-11 by the library project on 0.5.7.** Every factual claim
 below was checked and holds. **Ten of the eleven functions are recommended**,

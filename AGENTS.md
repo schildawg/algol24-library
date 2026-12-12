@@ -14,7 +14,7 @@ which was current.
 number formatter was refused because it duplicated knowledge the core owned;
 `strings`' `Upper` and `Lower` were reimplemented by mistake and now delegate
 to the core's `ToUpper`/`ToLower` with a test holding them together;
-`PROPOSAL-REFLECTION.md` set aside a working source scraper for exactly this
+`finished/PROPOSAL-REFLECTION.md` set aside a working source scraper for exactly this
 reason -- "it duplicates knowledge that something else owns". A thousand-line
 second copy of the project's own instructions is the same mistake in the same
 shape, and the only version that cannot drift is the one that is not there.

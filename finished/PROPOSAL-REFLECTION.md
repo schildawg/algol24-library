@@ -2,9 +2,17 @@
 
 **From:** the `algol24-library` project, as a user of the language
 
-**Status:** **ACCEPTED, answered with far more than it asked for, and SHIPPED
-in 0.3.1.** This document asked for one listable field table and got six
-built-ins and a method:
+**Status:** **FINISHED — ACCEPTED, answered with far more than it asked for,
+and SHIPPED in 0.3.1**, with the unit over it built: `reflect` in library
+v0.2.0, `Describe` and `SameContent`, 30 tests.
+
+⚠️ **One of the three uses this document named is still unbuilt** — the
+serializer — and it is held in `NOTES-REFLECTION.md` §5 rather than here,
+because it needs a wire format and a consumer-owned name-to-type registry that
+this ask had no view on. Nothing of the *ask* is outstanding.
+
+This document asked for one listable field table and got six built-ins and a
+method:
 
 | | | |
 | --- | --- | --- |

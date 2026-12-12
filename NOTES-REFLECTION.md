@@ -18,7 +18,8 @@ and an empty stdout, so both routines carry a cycle guard and five tests pin
 it. What is left of this document is the serializer's design space and the
 decisions it still needs.
 
-`PROPOSAL-REFLECTION.md` has the history against what this library asked for.
+`finished/PROPOSAL-REFLECTION.md` has the history against what this library
+asked for.
 This file is the working side: what is true, what bites, and what is still a
 question.
 
@@ -55,7 +56,7 @@ overload:    33 / 0
 inherited:   1 parent methods [Init:[[]], Inherited:[[]]]
 ```
 
-That is the structural claim `PROPOSAL-REFLECTION.md` made — reflection lives
+That is the structural claim `finished/PROPOSAL-REFLECTION.md` made — reflection lives
 in the shared object model, so all three processors inherit one implementation
 — now measured on the shipped thing rather than argued. There is no `--vm`
 flag on `algc 0.3.1`, so "both processors" here means interpreted and compiled
