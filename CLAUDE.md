@@ -769,6 +769,10 @@ that were live earlier on 2026-12-11 moved to `finished/` the same day:
   `N is Integer` is false — compiled as well as interpreted. [VAL-001] and
   [VAR-006] are both on the refusing side, the second naming the C back end as
   the reason a written type has to be trustworthy.
+  ⚠️ **L-8 is CLOSED in 0.6.1**, verified against an expectation written down
+  before the release: all eight duplicate shapes give [VAR-007]'s wording with
+  a line and a caret, the nameless message is gone, both negative controls are
+  unchanged, and `super`, `goto` and `finally`'s refusals locate too.
   ⚠️ **The count this library owed is 0, and the suite is the instrument** —
   the return-type check runs on every compile, so thirteen green units *are*
   the number. The 0-or-31 fork this file carried briefly **does not exist**:
@@ -807,7 +811,7 @@ that were live earlier on 2026-12-11 moved to `finished/` the same day:
   holds the agreed surface, the three constraints this library brought that the
   core did not have — the eight-argument cap putting set-then-use protocols in
   this C, the calls not documented thread-safe that cannot leave one carrier,
-  and `Delay` blocking in C where a scheduler cannot see it — and §4, which is **two
+  and `Delay` blocking in C where a scheduler cannot see it — and §5, which is **two
   faults of this library's own to fix when `finally` ships**. ⚠️ **Those two
   are NOT in `DEFECTS.md`, deliberately**: that file's taxonomy is the
   language's, and these are this library's code being wrong. A raise between an
@@ -1048,7 +1052,8 @@ to **stdout** (L-4), so a consumer whose class had a clashing member name got
 a line added to their own program's output. Advice, not a floor.
 
 The twelve units other than `reflect` are verified working on **0.2.4**,
-**0.3.0**, **0.3.1**, **0.3.2** and **0.4.1**, which is current — 0.3.0 unified
+**0.3.0**, **0.3.1**, **0.3.2**, **0.4.1**, **0.6.0** and **0.6.1**, which is
+current — 0.3.0 unified
 Char and String equality and broke nothing here, because this library had
 worked around the seam at 44 sites rather than being bitten by it a fifth time;
 0.3.1 added reflection; 0.3.2 closed **L-4, L-5 and L-6**, emptying

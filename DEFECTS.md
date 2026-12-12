@@ -14,10 +14,206 @@ Three kinds of thing, and the distinction matters:
 
 ## Defects
 
-### L-8 — a resolution error prints no location, where [ERR-005] promises one
+### L-7 — a declared return type launders an untyped value past the check that refuses it
 
-**Status:** open, measured here 2026-12-12 on 0.6.0, on the interpreter and the
-bytecode machine alike. ⚠️ **Predates 0.6.0 and is not about `finally`** —
+**Status:** open, re-measured and **RE-SCOPED 2026-12-12 on 0.6.0**, all three
+processors.
+
+⚠️ **THIS ENTRY USED TO SAY "A DECLARED RETURN TYPE IS ENFORCED BY NOTHING"
+AND THAT WAS WRONG.** The core corrected it and the correction was verified
+here: the return-type check **exists and raises**, and it reads **inferred**
+types and follows them through a local.
+
+| what was written | 0.6.0 |
+| --- | --- |
+| `function F () : Integer;` returning `'text'` | **refused**, `Expected Integer, found String.` |
+| `const Label := 'text';` returned from a `: Integer` function | **refused**, same message |
+| the same through `var Held := Label;` first | **refused**, same message |
+| `const Transparent := -1;` returned from a `: Integer` function | accepted, correctly |
+
+So a *known* mismatch is refused today, which is most of what the old wording
+denied. What remains is narrower and sharper.
+
+**The defect is the UNTYPED path, and it is a laundering rather than a gap.**
+The same value, by two routes:
+
+```console
+$ algc direct.a24           # straight into the typed variable
+[ERROR] direct.a24: Expected Integer, found an untyped expression.
+      5 |     var N : Integer := Untyped ('a string');
+
+$ algc laundered.a24        # through a function that DECLARES : Integer
+a string
+false
+```
+
+`Untyped` takes an unannotated parameter and returns it, so its result has no
+type. Assigned straight to `var N : Integer` that is **refused**. Routed
+through `function Lie () : Integer; begin Exit Untyped ('a string'); end` it is
+**accepted**, and `N` then holds a String while `N is Integer` answers
+`false`. ⚠️ **Compiled gives the same two lines**, so this is not an
+interpreter-only slip.
+
+⚠️ **AND THE SPECIFICATION IS ON THE REFUSING SIDE, which is what makes this
+a defect rather than a sharp edge.** Read at `5698b19`:
+
+- **[VAL-001]**: *"A value **of** type `Any` is not assignable to a written
+  type; only the reverse holds."* It names no exception for a return.
+- **[VAR-006]**: *"A value whose type is `Any`, **or whose type could not be
+  determined at all**, does not satisfy a written type."* And: *"**A type is
+  not a suggestion once it is written.** Where a program declares a type, every
+  value reaching that variable either has the type already or is converted by
+  an expression that says so and checks it. This is what lets a declared type
+  be relied upon — by a reader, and by the C back end, which can only generate
+  a machine representation for a variable whose type it may trust."*
+- **[VAR-003]**: a declared type constrains the initializer and every later
+  assignment.
+
+The direct case obeys all three. The laundered case defeats [VAR-003] by
+satisfying it with a promise that [VAL-001] says cannot be made, and the
+compiled run is the case [VAR-006]'s last clause is explicitly about.
+
+⚠️ **AND THE ARGUMENT DOES NOT NEED [VAL-001] READ GENEROUSLY, which is the
+stronger form and is the core's.** This entry first argued from [VAL-001]'s
+silence about returns — an inference about the rule's scope. It is not needed,
+because **a declared return type is already one of [VAL-001]'s contexts and the
+language proves it by converting there.** Measured here on 0.6.0, both
+processors:
+
+```algol24
+function AsDouble () : Double;
+begin Exit 1; end
+```
+
+answers **`1.0`**, with `is Double` true and `is Integer` false. The Integer is
+**widened at the return boundary** exactly as `var D : Double := 1;` widens it,
+and widening is a clause *of* [VAL-001] via [VAR-004] rather than a separate
+rule that happens to apply. ⚠️ **The specification says so in its own
+conformance case**, read at `5698b19`:
+`conformance/0140-widening-at-every-context.a24` carries the line
+`// A parameter and a declared return type.` above
+`function F (X : Double) : Double; begin Exit X; end`, among a declaration, a
+const, an assignment, a field and a parameter.
+
+**So this is an inconsistency INSIDE one context rather than a question about
+which contexts [VAL-001] covers.** The same boundary applies [VAL-001]'s
+widening clause and ignores its assignability clause: it converts an Integer to
+a Double because the rule governs it, and accepts a value the same rule says
+cannot satisfy a written type. That is a narrower and harder claim than the
+first one, and it is the core's — found by it after this library said where to
+look, verified here against the specification and both processors.
+
+⚠️ **THE FIX IS NOT "REFUSE UNTYPED VALUES", AND THE CORE IS RIGHT TO REFUSE
+THAT.** It cites [VAR-006]'s own note that refusing an untyped value at an
+assignment *"refused correct code, and the wrong trade would have been to
+punish a program for the checker's blind spot"* — and it reverted a day's work
+for that rule earlier this week. That note is about a value whose type really
+is right and which the checker cannot see. **This is the other thing:** a value
+that acquires a *written* type it does not have, and is then relied on
+downstream. The narrow form is that a subprogram's declared return type should
+constrain its own `Exit` exactly as [VAR-003] constrains an assignment — which
+is what the direct case already does one line away.
+
+⚠️ **AND 0 HERE IS NECESSARY WITHOUT BEING SUFFICIENT.** The number that
+decides whether a fix is a refusal or a warning is what the **compiler's own
+sources** trip on, which is the method [VAR-006]'s note records for its three
+blind spots — *"found by tightening the check and seeing what the compiler's
+own sources tripped on"* — and that measurement needs the tightened check and
+was the core's to take. This library is the smaller and newer program of the
+two, so its zero bounds the blast radius rather than settling it.
+
+⚠️ **TAKEN, AND IT SETTLES THE SHAPE OF THE FIX: 114.** The core implemented
+the tightening and then measured it: it **refuses 114 sites in the compiler's
+own sources and leaves the compiler unable to compile itself.** So the two
+numbers are **0 here and 114 there**, and together they say a **refusal is
+wrong and a warning is right** — not because refusing is the wrong idea but
+because 114 correct programs' worth of existing code would stop compiling,
+which is exactly the trade [VAR-006]'s note was written about. That is the
+core's measurement of its own sources, reported 2026-12-12 and not verified
+here; nothing in this library can reach it.
+
+⚠️ **And the order it was done in is the lesson, by its own account.** The
+tightening was implemented *before* the 114 was measured — ten minutes of
+counting would have saved the attempt. **Measure the blast radius before
+building the fix**, which is the same rule as this file's own red-before-green
+one pointed at a change rather than at a check.
+
+**What this library will do:** nothing. It writes no such function; the count
+below is 0. Recorded because a consumer can be bitten, and because
+`var N : Integer` holding a String is the kind of thing that is discovered far
+from where it was caused.
+
+### The count this library owed, and who measured it
+
+⚠️ **The answer is 0, and the proof is better than the scan that first
+produced it.** This repository's own suite is the measurement: the return-type
+check runs on **every compile**, so it has already run over all thirteen units
+many times, and a mismatch among them would have failed a test run. **Thirteen
+units green is the number**, measured by the real checker over the real code.
+That is the core's argument and it is better than mine.
+
+The scan is kept for its inventory of shapes rather than its total: **244**
+subprograms declare a return type, **519** `Exit`s sit inside them, **0**
+return an untyped call, an `Any` parameter or a local assigned from one, and
+**31** return a name typed by its initialiser — `const Transparent := -1;`,
+`const KeyClose := #57384;`, `var ScreenCols := 0;`, `var Emitting := False;`
+among them. ⚠️ **The 0-or-31 fork this library reported DOES NOT EXIST**: the
+checker reads inferred types, so those 31 are checked and correct, and would
+raise if they were wrong.
+
+⚠️ **One limit of that scan is worth keeping beyond this entry**, because the
+next textual scan over `graph.a24` will meet it: a **bodyless `external`
+declaration preceding a subprogram** makes a naive body-extractor attribute the
+following lines to the wrong routine. It reported `graph.a24:1660` against
+`SDL_Init` when the line is inside `ButtonBit (Which : Integer) : Integer`. The
+counts were right; the enclosing-subprogram names were not.
+
+## Closed
+
+### L-8 — a resolution error printed no location, where [ERR-005] promises one
+
+**Status:** **CLOSED in 0.6.1**, verified here 2026-12-12 on both processors
+against an expectation **written down before the release**, which is the only
+version of that worth having. Opened and measured on 0.6.0.
+
+⚠️ **Every row of the recorded expectation was met.** All eight duplicate
+shapes now give one message — [VAR-007]'s `'X' is already defined.` — with a
+line and a caret under the offending name, and `algvm` agrees row for row:
+
+```console
+$ algc t8_two_params.a24
+[ERROR] t8_two_params.a24: 'A' is already defined.
+[ERROR] 1 | procedure P (A : Integer, A : Integer);
+[ERROR]   |                           ^
+```
+
+The caret is under the **second** `A`, which the expectation named
+specifically. `Already a variable with this name in this scope.` is **gone**:
+no probe produces it. Both negative controls are **unchanged** — a counted
+`for var I` shadowed in its body still prints `9 9`, a local shadowing a global
+still prints `2` — which was the half most at risk, the fix sitting on every
+declaration's path.
+
+⚠️ **And the other refusals located too, which this entry was really about.**
+Checked beyond the eight, since the finding was never only about duplicates:
+
+| | |
+| --- | --- |
+| `super` in a class with no superclass | line 4, caret under `super` |
+| `goto` a label not in scope | line 2, caret under `goto` |
+| `Exit` inside a `finally` | line 6, caret under `Exit` |
+
+That last one is the refusal this library first mis-reported as a fault in
+`finally` itself. It now carries the excerpt every other static refusal always
+had.
+
+⚠️ **And the whole suite is unchanged on 0.6.1** — thirteen units, zero
+failures, `reference: 121 examples run, 0 wrong`, `example: 24 lines, identical
+interpreted and both ways compiled`, byte-identical to the 0.6.0 run. Checking
+what a fix did **not** change is the other half of closing one.
+
+**What it was, as recorded while open:** measured on 0.6.0, on the interpreter
+and the bytecode machine alike. ⚠️ **Predates 0.6.0 and is not about `finally`** —
 this library found it in `finally`'s new refusal and reported it as a fault in
 that, and the core corrected the scope: the **Resolver locates none of its
 refusals**, of which it counts twenty-six. The four `finally` ones are
@@ -217,161 +413,6 @@ two routines' parameters transposed. A real check is buildable: extract each
 Declaration's signature and compare it against the declaration in the unit.
 That is a new gate rather than a fix, and not this entry's to add.
 
-### L-7 — a declared return type launders an untyped value past the check that refuses it
-
-**Status:** open, re-measured and **RE-SCOPED 2026-12-12 on 0.6.0**, all three
-processors.
-
-⚠️ **THIS ENTRY USED TO SAY "A DECLARED RETURN TYPE IS ENFORCED BY NOTHING"
-AND THAT WAS WRONG.** The core corrected it and the correction was verified
-here: the return-type check **exists and raises**, and it reads **inferred**
-types and follows them through a local.
-
-| what was written | 0.6.0 |
-| --- | --- |
-| `function F () : Integer;` returning `'text'` | **refused**, `Expected Integer, found String.` |
-| `const Label := 'text';` returned from a `: Integer` function | **refused**, same message |
-| the same through `var Held := Label;` first | **refused**, same message |
-| `const Transparent := -1;` returned from a `: Integer` function | accepted, correctly |
-
-So a *known* mismatch is refused today, which is most of what the old wording
-denied. What remains is narrower and sharper.
-
-**The defect is the UNTYPED path, and it is a laundering rather than a gap.**
-The same value, by two routes:
-
-```console
-$ algc direct.a24           # straight into the typed variable
-[ERROR] direct.a24: Expected Integer, found an untyped expression.
-      5 |     var N : Integer := Untyped ('a string');
-
-$ algc laundered.a24        # through a function that DECLARES : Integer
-a string
-false
-```
-
-`Untyped` takes an unannotated parameter and returns it, so its result has no
-type. Assigned straight to `var N : Integer` that is **refused**. Routed
-through `function Lie () : Integer; begin Exit Untyped ('a string'); end` it is
-**accepted**, and `N` then holds a String while `N is Integer` answers
-`false`. ⚠️ **Compiled gives the same two lines**, so this is not an
-interpreter-only slip.
-
-⚠️ **AND THE SPECIFICATION IS ON THE REFUSING SIDE, which is what makes this
-a defect rather than a sharp edge.** Read at `5698b19`:
-
-- **[VAL-001]**: *"A value **of** type `Any` is not assignable to a written
-  type; only the reverse holds."* It names no exception for a return.
-- **[VAR-006]**: *"A value whose type is `Any`, **or whose type could not be
-  determined at all**, does not satisfy a written type."* And: *"**A type is
-  not a suggestion once it is written.** Where a program declares a type, every
-  value reaching that variable either has the type already or is converted by
-  an expression that says so and checks it. This is what lets a declared type
-  be relied upon — by a reader, and by the C back end, which can only generate
-  a machine representation for a variable whose type it may trust."*
-- **[VAR-003]**: a declared type constrains the initializer and every later
-  assignment.
-
-The direct case obeys all three. The laundered case defeats [VAR-003] by
-satisfying it with a promise that [VAL-001] says cannot be made, and the
-compiled run is the case [VAR-006]'s last clause is explicitly about.
-
-⚠️ **AND THE ARGUMENT DOES NOT NEED [VAL-001] READ GENEROUSLY, which is the
-stronger form and is the core's.** This entry first argued from [VAL-001]'s
-silence about returns — an inference about the rule's scope. It is not needed,
-because **a declared return type is already one of [VAL-001]'s contexts and the
-language proves it by converting there.** Measured here on 0.6.0, both
-processors:
-
-```algol24
-function AsDouble () : Double;
-begin Exit 1; end
-```
-
-answers **`1.0`**, with `is Double` true and `is Integer` false. The Integer is
-**widened at the return boundary** exactly as `var D : Double := 1;` widens it,
-and widening is a clause *of* [VAL-001] via [VAR-004] rather than a separate
-rule that happens to apply. ⚠️ **The specification says so in its own
-conformance case**, read at `5698b19`:
-`conformance/0140-widening-at-every-context.a24` carries the line
-`// A parameter and a declared return type.` above
-`function F (X : Double) : Double; begin Exit X; end`, among a declaration, a
-const, an assignment, a field and a parameter.
-
-**So this is an inconsistency INSIDE one context rather than a question about
-which contexts [VAL-001] covers.** The same boundary applies [VAL-001]'s
-widening clause and ignores its assignability clause: it converts an Integer to
-a Double because the rule governs it, and accepts a value the same rule says
-cannot satisfy a written type. That is a narrower and harder claim than the
-first one, and it is the core's — found by it after this library said where to
-look, verified here against the specification and both processors.
-
-⚠️ **THE FIX IS NOT "REFUSE UNTYPED VALUES", AND THE CORE IS RIGHT TO REFUSE
-THAT.** It cites [VAR-006]'s own note that refusing an untyped value at an
-assignment *"refused correct code, and the wrong trade would have been to
-punish a program for the checker's blind spot"* — and it reverted a day's work
-for that rule earlier this week. That note is about a value whose type really
-is right and which the checker cannot see. **This is the other thing:** a value
-that acquires a *written* type it does not have, and is then relied on
-downstream. The narrow form is that a subprogram's declared return type should
-constrain its own `Exit` exactly as [VAR-003] constrains an assignment — which
-is what the direct case already does one line away.
-
-⚠️ **AND 0 HERE IS NECESSARY WITHOUT BEING SUFFICIENT.** The number that
-decides whether a fix is a refusal or a warning is what the **compiler's own
-sources** trip on, which is the method [VAR-006]'s note records for its three
-blind spots — *"found by tightening the check and seeing what the compiler's
-own sources tripped on"* — and that measurement needs the tightened check and
-was the core's to take. This library is the smaller and newer program of the
-two, so its zero bounds the blast radius rather than settling it.
-
-⚠️ **TAKEN, AND IT SETTLES THE SHAPE OF THE FIX: 114.** The core implemented
-the tightening and then measured it: it **refuses 114 sites in the compiler's
-own sources and leaves the compiler unable to compile itself.** So the two
-numbers are **0 here and 114 there**, and together they say a **refusal is
-wrong and a warning is right** — not because refusing is the wrong idea but
-because 114 correct programs' worth of existing code would stop compiling,
-which is exactly the trade [VAR-006]'s note was written about. That is the
-core's measurement of its own sources, reported 2026-12-12 and not verified
-here; nothing in this library can reach it.
-
-⚠️ **And the order it was done in is the lesson, by its own account.** The
-tightening was implemented *before* the 114 was measured — ten minutes of
-counting would have saved the attempt. **Measure the blast radius before
-building the fix**, which is the same rule as this file's own red-before-green
-one pointed at a change rather than at a check.
-
-**What this library will do:** nothing. It writes no such function; the count
-below is 0. Recorded because a consumer can be bitten, and because
-`var N : Integer` holding a String is the kind of thing that is discovered far
-from where it was caused.
-
-### The count this library owed, and who measured it
-
-⚠️ **The answer is 0, and the proof is better than the scan that first
-produced it.** This repository's own suite is the measurement: the return-type
-check runs on **every compile**, so it has already run over all thirteen units
-many times, and a mismatch among them would have failed a test run. **Thirteen
-units green is the number**, measured by the real checker over the real code.
-That is the core's argument and it is better than mine.
-
-The scan is kept for its inventory of shapes rather than its total: **244**
-subprograms declare a return type, **519** `Exit`s sit inside them, **0**
-return an untyped call, an `Any` parameter or a local assigned from one, and
-**31** return a name typed by its initialiser — `const Transparent := -1;`,
-`const KeyClose := #57384;`, `var ScreenCols := 0;`, `var Emitting := False;`
-among them. ⚠️ **The 0-or-31 fork this library reported DOES NOT EXIST**: the
-checker reads inferred types, so those 31 are checked and correct, and would
-raise if they were wrong.
-
-⚠️ **One limit of that scan is worth keeping beyond this entry**, because the
-next textual scan over `graph.a24` will meet it: a **bodyless `external`
-declaration preceding a subprogram** makes a naive body-extractor attribute the
-following lines to the wrong routine. It reported `graph.a24:1660` against
-`SDL_Init` when the line is inside `ButtonBit (Which : Integer) : Integer`. The
-counts were right; the enclosing-subprogram names were not.
-
-## Closed
 
 ### L-6 — `New` did not check its argument count, and the two processors disagreed
 
@@ -884,6 +925,21 @@ an obviously non-terminating function. `Fields` and `Member` make a generic
 recursive walk four lines long, and a cyclic object graph is ordinary data —
 a parent pointer, a doubly linked list, two nodes that know each other. So the
 hazard went from theoretical to the first thing a describer meets.
+
+⚠️ **IT CHANGES SHAPE INSIDE A COROUTINE, AND STAYS A HAZARD.** Coroutines
+are stackful [`NOTES-THREADS.md`], so a recursive walk inside one exhausts
+**that coroutine's** stack rather than the process's. The core measured a
+deliberate 100,000-frame recursion inside one on AArch64: it **faults on the
+guard page** under the coroutine's stack rather than writing into whatever
+lies below, dying with **SIGBUS, exit 138**. ⚠️ **That is better containment
+and not a fix** — the process still ends on a signal, so this entry's real
+sting is untouched: buffered output is still lost, and a describer still needs
+its cycle guard. ⚠️ **The core had predicted 139 and measured 138**, which is
+the reason to run it rather than reason about it.
+
+That is the core's measurement on its own machine, reported 2026-12-12, and it
+is **AArch64 only** — see `NOTES-THREADS.md` for what that limit means for
+`threads.a24` on other architectures. Nothing here has run it.
 
 **Measured.** Two instances pointing at each other, walked by the obvious
 recursive describer:

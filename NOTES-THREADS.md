@@ -37,7 +37,7 @@ history of how the wording was reached stays at the end of the section — and
 that is the version carried into `5698b19`. ⚠️ **The core chose a new commit
 over an amend so the SHA this document cited would not be orphaned**, which
 mattered for the day it took to merge and matters less now that the citation is
-a `main` commit. §3's rule below needed no change, having been stated by its
+a `main` commit. §4's rule below needed no change, having been stated by its
 test since `prism` corrected it.
 
 ⚠️ **THE SEQUENCING IS DECIDED, 2026-12-12: WAIT FOR A SHIPPED 0.7.0.** The
@@ -76,7 +76,38 @@ this document is the older text.
 
 ---
 
-## 1. The division, and the rule that produced it
+## 1. What the three levels are each FOR
+
+From the user, 2026-12-12, and worth having first because the division of
+labour below reads as arbitrary without it. `prism` is the consumer and the
+three levels answer three different things:
+
+| level | what `prism` has today | what the level is for |
+| --- | --- | --- |
+| **1. coroutines** | a working single-threaded time slicer that keeps frames up while the world loads | **the slicer is getting tedious.** Not a missing capability — nineteen fields of hand-written resume state and a 115-line `case` doing a job the language could do |
+| **2. virtual threads** | nothing | **the shape the user wanted for threading.** Included to make this a complete solution rather than to answer a measured need |
+| **3. OS carriers** | nothing | **multiple cores, and offloading background tasks** — the only level that adds capability rather than expressing what is already possible |
+
+⚠️ **THREE CONSEQUENCES, AND THEY SETTLE THINGS THAT LOOKED LIKE
+PREFERENCES.**
+
+- **Level 1 is replacing working code, so it has to be better and not merely
+  possible.** A coroutine that cannot pause inside a deep call tree does not
+  retire `prism`'s slicer; it only renames it. That is what makes §3's third
+  test the acceptance criterion rather than a nicety.
+- **Level 2's surface being durable is the POINT, not a convenience.** It is
+  "the shape the user wanted", so a `Thread` that changed its members when
+  carriers arrived would have failed at the thing it exists for. This is why
+  the seam was worth arguing about and why the core's earlier draft — the
+  scheduler moving into the runtime at level 3 — had to go.
+- **§4's carrier contract fits `prism` exactly rather than limiting it.**
+  Carriers are for *computation*, and `prism`'s background work is meshing and
+  world-loading — computation. The four units that cannot leave one carrier
+  are `graph`, `crt`, `sound` and `random`, none of which is what a background
+  task does. So "carriers are for computation" costs this consumer nothing,
+  which is worth knowing before anyone reads it as a concession.
+
+## 2. The division, and the rule that produced it
 
 The core's rule, in the user's words as the core relayed them: **a language
 change is the core's; something the core itself uses is the core's; anything
@@ -111,7 +142,7 @@ those primitives can be written in Algol-24, so by the rule it must be.
 
 ---
 
-## 2. The surface agreed
+## 3. The surface agreed
 
 | | |
 | --- | --- |
@@ -193,6 +224,57 @@ Four from the core's plan, and a fifth this library asked for:
    whole difference on one carrier, and the test that stops `Queue` being
    written as an alias.
 
+⚠️ **THE MECHANISM FOR THE THIRD TEST IS ALREADY MEASURED, BEFORE ANYTHING
+WAS BUILT ON IT.** The core ran a standalone harness of the switch it will put
+in the runtime, on AArch64, reported 2026-12-12 — four frames below the resume,
+every `Yield` inside a function carrying **no** resume state and knowing
+nothing about coroutines, each resume landing back inside the function that
+suspended, and arithmetic over locals held across four suspensions coming out
+right. So the shape §3's third test asks for works; what remains is to write
+that test over the shipped built-ins rather than to discover whether it can
+pass. ⚠️ **Measured before building on it, which is the order the laundering
+attempt skipped** — the same rule as `DEFECTS.md`'s red-before-green one, moved
+one step earlier.
+
+⚠️ **AND THE ARCHITECTURE LIMIT IS THIS LIBRARY'S BUSINESS, because it is
+deeper than the usual one.** `CLAUDE.md` already records that no unit has been
+**run** on Linux and that Windows has been run once; coroutines add a layer
+under that. The switch is **hand-written assembly** — not `swapcontext`, which
+macOS marks "No longer supported" and which would put four deprecation
+warnings into every user's `--compile` output, since that copies the runtime
+into their build. The core can run **AArch64 only**; its Linux container is
+aarch64 too. So on x86-64 and Windows the coroutine switch is covered by a
+bottle build and a workflow rather than by anyone's measurement, and it says it
+will name which of the three has actually run before claiming any works.
+
+⚠️ **What that means for `threads.a24`:** its own tests exercise the
+**surface**, and a green suite here says nothing about the switch underneath it
+on an architecture nobody ran. Do not let this unit's passing tests become a
+portability claim — the same discipline `CLAUDE.md` applies to the shims, where
+compiling on Linux is recorded and *running* there is explicitly not claimed.
+And `DEFECTS.md` **H-4** now records the one coroutine-specific behaviour
+measured so far, a guard-page fault on stack overflow, with the same AArch64
+caveat.
+
+⚠️ **AND A THIRD IS THE ACCEPTANCE CRITERION, WHICH NOBODY HAS NAMED.** The
+two below are about the **mechanism**; this one is about whether the mechanism
+does the job it is for. Level 1 replaces working code — `prism`'s single-
+threaded slicer already keeps frames up while the world loads — so a coroutine
+that cannot give way from inside a deep call tree does not retire that slicer,
+it renames it.
+
+**The test: a coroutine that works to a deadline, yields from several frames
+down a call tree it did not write, and resumes where it stopped.** Not a
+generator yielding from its own loop, which `REPORT-CONCURRENCY.md` §5 already
+measured working without any core change — the case that separates a coroutine
+from a generator is a `Yield` **below** the `Resume`, which is why the design is
+stackful. `prism`'s `MakeOrb` is 0.5 s in one frame and its mesher is nineteen
+fields of resume state; the shape to prove is that neither needs either.
+
+⚠️ **This is the one that decides whether increment 3 was worth building**,
+and it is the only one of the three a consumer rather than a conformance case
+can establish. It goes beside the other two on day one.
+
 ⚠️ **TWO OF THOSE COME FIRST, AND THE CORE ASKED FOR THEM BY NAME.** Having
 been told this library waits for a shipped 0.7.0, it named the two things in
 increment 3 that **its own plan marks as unmeasured** and that it cannot test
@@ -208,7 +290,7 @@ from its side, and asked for them on day one ahead of anything else here:
    who wrote the rule, against the reading that produced it; these would not.
 2. **`Yield ()`'s answer at a call site reached from both sides** — `Delay`
    called from inside a thread and from the main program in one run, which is
-   §3's argument and the thing nothing in the core exercises, no code in
+   §4's argument and the thing nothing in the core exercises, no code in
    `compiler/` or `vm/` calling a waiting verb from two kinds of caller.
 
 ⚠️ **Why the order matters rather than just the coverage:** if these land
@@ -223,7 +305,7 @@ moves no `--test` count. Keep it that way.
 
 ---
 
-## 3. The three constraints this library brought
+## 4. The three constraints this library brought
 
 All three were accepted into the core's plan.
 
@@ -388,13 +470,13 @@ A citation of an uncommitted document is only as good as that notice, which is
 why the header says where it was read from.
 
 **Exercised a second time on 2026-12-12**, after `prism` reviewed the plan: the
-three items that reach this library are §2's `Queue` ask and the two
+three items that reach this library are §3's `Queue` ask and the two
 corrections above, the document stood at 593 lines, and the core withdrew a
 claim of its own about where `prism` had drawn its level-3 seam — it had read
 the cube-chunk mesher rather than `PlanetMesher`. Nothing recorded here cited
 that claim, so that notice was for the mechanism rather than for this record.
 
-**A third time the same day, and this one did touch §2.** The plan had listed
+**A third time the same day, and this one did touch §3.** The plan had listed
 `Queue` in the library's table as this library's to add; on the objection it
 now reads **asked for, not agreed**, says it enters the surface when the user
 names it, and states that **the core has no standing to override that** — a
@@ -478,12 +560,12 @@ library cannot keep.
 
 ---
 
-## 4. Two faults of this library's own, to fix when `finally` lands
+## 5. Two faults of this library's own, to fix when `finally` lands
 
 ⚠️ **DONE on 2026-12-12, on compiler 0.6.0, which carried `finally`
 [STM-025].** What was fixed, what it cost and what is actually tested is in
-§4.1 below; a **third** fault of the same family turned up while verifying
-0.6.0 and is §4.3. The floor it bought is in `CLAUDE.md` — `file` and `graph`
+§5.1 below; a **third** fault of the same family turned up while verifying
+0.6.0 and is §5.3. The floor it bought is in `CLAUDE.md` — `file` and `graph`
 to 0.6.0, and two of the four candidates deliberately refused.
 
 ⚠️ **These are NOT in `DEFECTS.md`, and deliberately.** That file's taxonomy is
@@ -492,7 +574,7 @@ specified and sharp. Both of these are this library's code being wrong, which
 is ordinary work and not a report to anybody. They are recorded here because
 `finally` is what fixes the shape of both, and `finally` is the core's
 increment 1 — so **they are the first thing to do when it ships, before any of
-§2.**
+§3.**
 
 ⚠️ **One sequencing note from the core, so its own sources do not read as an
 oversight.** A new keyword has to exist in the checked-in seed before the
@@ -509,7 +591,7 @@ available to these units the moment the release carries it.
 is NOT covered by a test, which is the honest position.** The raise cannot be
 driven from a test — it needs an out-of-memory `Resize` or a read error — which
 is why this was recorded as read-not-reproduced in the first place, and adding
-`finally` does not make it reproducible. What IS tested is §4.3's half, which
+`finally` does not make it reproducible. What IS tested is §5.3's half, which
 has been seen red.
 
 
@@ -612,14 +694,14 @@ failed at `MkDir`.
 
 ---
 
-## 5. What is still open
+## 6. What is still open
 
 1. ~~**The release number of the `for … in` variable fix.**~~ **Answered:
    0.6.0**, the same release as `finally`, and verified here — `11 22 33` on
    both processors where `algvm` gave `13 23 33`. It needs no row of its own in
    the floor table: `threads.a24` will want **0.7.0** for the coroutine
    built-ins, which is the higher number, and no other unit uses either.
-2. **Whether a yielding `Exec` is wanted at all**, which §3's second constraint
+2. **Whether a yielding `Exec` is wanted at all**, which §4's second constraint
    makes a design question rather than an addition. It is what level 2 needs
    from `dos` and it is what exposes the argument vector.
 3. **The serializer**, unchanged and unrelated except in sequencing.
