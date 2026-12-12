@@ -9,9 +9,26 @@ NOW** — `670f030`, branch `threads-design`, PR #45, 1,513 lines between them,
 no code. ⚠️ **Not merged to `main`**, so the citable thing is a pushed branch
 and not the project's history; the strongest citation waits for the merge
 commit, and this line should be updated to it rather than left as a branch SHA.
-`PLAN-THREADS.md` stands at 645 lines there, 23 more than the last state this
+`PLAN-THREADS.md` stood at 645 lines there, 23 more than the last state this
 library was notified of, and its sections cited below were spot-checked against
 the committed text rather than trusted from the drafts.
+
+⚠️ **THAT SPOT-CHECK FOUND SOMETHING FIVE NOTICES HAD NOT, which is the
+argument for citing a commit made concretely.** At `670f030` the carrier
+contract stated the **coarse** axis in capitals at line 549 — *"the device
+units stay on one"*, the version `prism` disproved — and the correction to
+*"calls not documented thread-safe"* sat at line 598, forty-nine lines
+downstream, so a reader who read the contract and stopped got the wrong rule.
+A grep over the committed file returned **zero** hits in the contract and two
+in the correction. Nothing short of reading it would have shown that.
+
+Fixed by the core in **`b1a088e`** (662 lines), where line 549 leads with the
+test and the history of how the wording was reached stays at the end of the
+section. ⚠️ **It chose a new commit over an amend so that `670f030` stays
+reachable and this document's citation still resolves** — verified here:
+`670f030` is reachable on `threads-design` locally and at `origin`. §3's rule
+below needed no change, having been stated by its test since `prism` corrected
+it.
 
 ⚠️ **NOTHING HERE IS BUILT, AND NOTHING CAN BE UNTIL THE CORE'S INCREMENT 3
 LANDS.** `threads.a24` rests on `Coroutine`, `Yield` and the lazy walk, which
