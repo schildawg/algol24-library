@@ -761,7 +761,14 @@ that were live earlier on 2026-12-11 moved to `finished/` the same day:
   enforced by nothing, so a function declaring `: Integer` can answer a String
   on all three processors. Confirmed here on all three. The library owes a
   count of what a `[WARN]` would fire on across this repository before it is
-  made to raise. ⚠️ **It outlived the reply that produced it**, which is the
+  made to raise. ⚠️ **That count is PAID, measured 2026-12-12 on 0.6.0 and
+  recorded in `DEFECTS.md` L-7**: 244 subprograms declare a return type, 519
+  `Exit`s sit inside them, and **0** return an untyped call, an `Any` parameter
+  or an untyped local. **31** return a name typed by its initialiser rather
+  than by a written type — all `const`s or unit-level `var`s off a literal — so
+  the answer is **0 if inference satisfies a written return type and 31 if only
+  a written type counts**, which is the core's decision and not this
+  library's. ⚠️ **It outlived the reply that produced it**, which is the
   argument for putting a finding in `DEFECTS.md` rather than inside a proposal.
 - `REPORT-CONCURRENCY.md` answers the core's `PROPOSAL-CONCURRENCY.md` and
   **asks for nothing.** It agrees with that document's conclusion and corrects

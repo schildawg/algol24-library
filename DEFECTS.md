@@ -136,7 +136,8 @@ be measured.** The fix is the first branch: the Resolver locates its refusals.
 That is reported from the core's working tree, not from anything installable,
 and this repository's rule is to verify a fix before closing it and to check
 what it did not change. **Re-run the eight shapes and the two controls above on
-the release that carries it** — expected to be 0.7.0 — and close this then.
+the release that carries it** — **0.6.1**, which the core says is a
+defect-fix release ahead of 0.7.0 — and close this then.
 ⚠️ **Check the second inconsistency separately**: locating the refusals does
 not by itself reconcile the two messages, so a duplicate `var` may still say
 nothing about which name it means. **Asked, and the core reports BOTH halves
@@ -230,6 +231,40 @@ committed there and no longer exists, tracked or untracked — checked
 which is why this entry still stands on its own evidence. That is the argument
 for copying a finding into this file rather than citing someone's draft for
 it.
+
+⚠️ **THE COUNT THIS LIBRARY OWED IS BELOW, MEASURED 2026-12-12 ON 0.6.0**,
+and it is wanted before the check is made to raise rather than after. It is
+recorded now because the core reports **0.6.1** as a defect-fix release ahead
+of 0.7.0, so this is the release it could land in.
+
+| | |
+| --- | --- |
+| subprograms with a **declared return type** | **244** |
+| `Exit` statements inside them | **519** |
+| returning an **untyped call** (`Abs`, `Sqr`, `Min`, `Max`, `Member`, `Invoke`, `New`) | **0** |
+| returning a parameter declared **`Any`** | **0** |
+| returning a local assigned from an untyped call | **0** |
+| returning a name whose type is **inferred from a literal**, not written | **31** |
+
+⚠️ **So the answer depends on one decision that is the core's, and the two
+answers are 0 and 31.** If an inferred type satisfies a written return type,
+**nothing in this library warns** and the check can be made to raise with no
+work here. If only a *written* type counts, **31 sites warn** — and every one
+of them is the cheapest case a checker can face: a `const` or a unit-level
+`var` initialised from a literal. Sampled: `const Transparent := -1;`,
+`const KeyClose := #57384;`, `const MouseLeft := 1;`, `var ScreenCols := 0;`,
+`var Emitting := False;`. None is genuinely untyped; all are typed by their
+initialiser.
+
+⚠️ **The method's limits, since the count is only worth its method.** The
+scan reads declarations and `Exit` lines textually and does not type-check, so:
+it detects an untyped *source* rather than proving a mismatch; it cannot see an
+`Exit` whose expression spans lines; and its subprogram attribution is wrong
+where an `external` declaration with no body precedes one — `graph.a24:1660`
+was reported against `SDL_Init` and is really inside
+`ButtonBit (Which : Integer) : Integer`. **The names and the counts are right;
+some of the enclosing-subprogram names in the raw output were not.** A precise
+answer needs the compiler's own checker, which is the core's to run.
 
 A function declares `: Integer` and answers a String, and every processor
 agrees:
