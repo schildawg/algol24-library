@@ -757,19 +757,26 @@ that were live earlier on 2026-12-11 moved to `finished/` the same day:
   and not checking the body is *required* rather than merely cheapest, since
   `Abs` and `Sqr` do arithmetic on it — and the `of T` spelling it had not
   found.
-- `DEFECTS.md` **L-7** came out of that same review: a declared return type is
-  enforced by nothing, so a function declaring `: Integer` can answer a String
-  on all three processors. Confirmed here on all three. The library owes a
-  count of what a `[WARN]` would fire on across this repository before it is
-  made to raise. ⚠️ **That count is PAID, measured 2026-12-12 on 0.6.0 and
-  recorded in `DEFECTS.md` L-7**: 244 subprograms declare a return type, 519
-  `Exit`s sit inside them, and **0** return an untyped call, an `Any` parameter
-  or an untyped local. **31** return a name typed by its initialiser rather
-  than by a written type — all `const`s or unit-level `var`s off a literal — so
-  the answer is **0 if inference satisfies a written return type and 31 if only
-  a written type counts**, which is the core's decision and not this
-  library's. ⚠️ **It outlived the reply that produced it**, which is the
-  argument for putting a finding in `DEFECTS.md` rather than inside a proposal.
+- `DEFECTS.md` **L-7** came out of that same review, and ⚠️ **this summary
+  of it was WRONG until 2026-12-12.** It said a declared return type is
+  *enforced by nothing*. It is enforced: a known mismatch **raises**, and the
+  checker reads **inferred** types and follows them through a local —
+  `const Label := 'text';` returned from a `: Integer` function is refused.
+  What is not enforced is the **untyped** path, and the defect is a
+  **laundering** rather than a gap: the same value is refused by
+  `var N : Integer := Untyped ('a string');` and **accepted** through
+  `function Lie () : Integer`, after which `N` holds a String and
+  `N is Integer` is false — compiled as well as interpreted. [VAL-001] and
+  [VAR-006] are both on the refusing side, the second naming the C back end as
+  the reason a written type has to be trustworthy.
+  ⚠️ **The count this library owed is 0, and the suite is the instrument** —
+  the return-type check runs on every compile, so thirteen green units *are*
+  the number. The 0-or-31 fork this file carried briefly **does not exist**:
+  those 31 are typed by their initialisers, read by the checker, and correct.
+  ⚠️ **It outlived the reply that produced it**, which is the argument for
+  putting a finding in `DEFECTS.md` rather than inside a proposal — and
+  re-scoping it twice is the argument for re-measuring one rather than quoting
+  it.
 - `REPORT-CONCURRENCY.md` answers the core's `PROPOSAL-CONCURRENCY.md` and
   **asks for nothing.** It agrees with that document's conclusion and corrects
   four of its supporting claims — chiefly that subprogram re-entry works today
