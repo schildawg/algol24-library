@@ -139,7 +139,26 @@ what it did not change. **Re-run the eight shapes and the two controls above on
 the release that carries it** — expected to be 0.7.0 — and close this then.
 ⚠️ **Check the second inconsistency separately**: locating the refusals does
 not by itself reconcile the two messages, so a duplicate `var` may still say
-nothing about which name it means.
+nothing about which name it means. **Asked, and the core reports BOTH halves
+fixed** — it had intended both, and it re-measured these nine rows rather than
+asserting it.
+
+**So the expectation to check on 0.7.0 is concrete**, which is the point of
+writing it down before the release rather than after. The core's measurement,
+to be reproduced here:
+
+| what was written | expected |
+| --- | --- |
+| all seven duplicate shapes above | **one** message, [VAR-007]'s `'X' is already defined.`, **with** a line and a caret under the offending name |
+| two parameters both named `A` | the caret under the **second** `A` |
+| `Already a variable with this name in this scope.` | **gone from the language** |
+| the two negative controls | **unchanged** — still accepted, still silent |
+
+⚠️ **The controls are the half most at risk and the reason to run them.** The
+core reports the fix sits in `DeclareBinding`, which every declaration goes
+through — so a wrong guard there would refuse **legal shadowing**, the
+commonest shape in the language. Checking what a fix did not change is this
+file's standing rule and this is the case it was written for.
 
 ⚠️ **AND THE CORE'S ACCOUNT OF WHY ITS CORPUS HID THIS IS THE SAME LESSON AS
 H-5 BELOW.** It reports eleven recorded fixtures that had to gain the excerpt
@@ -150,6 +169,52 @@ identically to a passing one in every report. That is the shape H-5 has here:
 78 `math` tests green about C they never ran. Two projects, two gates, one
 failure mode — **a green result is not evidence until it has been seen red.**
 That account is the core's measurement of its own corpus, not this library's.
+
+⚠️ **AND THERE IS A SHARPER VERSION, WHICH THIS REPOSITORY IS EXPOSED TO.**
+The core's eleventh fixture was the `finally` refusal it recorded **the day
+the breakage was reported**, transcribed from the output of an
+already-broken implementation — while correctly following the rule that says
+to copy output rather than retype it. Its own statement of the lesson is
+better than "the corpus pinned the bug": **copying output is right for
+avoiding a typo and worthless for checking a claim, and nothing in the advice
+says which of the two you are doing.**
+
+⚠️ **`check-reference.py` has the same shape.** `REFERENCE.md`'s 121 examples
+are verified by running each one and diffing against the output recorded beside
+it, and `CLAUDE.md` requires that the stated output be what it actually
+printed. That catches a drift, a typo and a rename — the `graph` bulk-rename
+case is on record as caught exactly that way. It cannot catch an example
+recorded from a unit that was wrong at the time: the diff would agree forever.
+**So a recorded output is evidence of agreement and never of correctness**, and
+the only thing that makes one of these examples a check is that whoever
+recorded it knew the right answer independently.
+
+⚠️ **AND THE SHARPEST FORM IS NOT A MISSING ANSWER BUT AN UNREAD ONE**, which
+is the core's finding about its own corpus applied here. Its [ERR-005] case was
+not one where nobody knew the right answer: the rule and eleven fixtures
+contradicting it sat in the same file, often on the same screen, both halves
+machine-readable, and no script ever compared them.
+
+**This repository has the same structure in `REFERENCE.md`**, read out of
+`check-reference.py` rather than assumed — its own header says it: *"A
+```algol24 block NOT followed by a ```console block is a Declaration
+excerpt"*, and those are **skipped**. So every documented signature in the
+reference is unread by every check here, while the real one sits in a `.a24`
+file beside it. `CLAUDE.md` already names this as sharp — *"a documented
+signature must be the real one, parameter names included"*, because named
+arguments make `Line (X1: 10, …)` a call a reader may write from the
+reference — and a wrong parameter **name** breaks no example, since every
+example calls positionally.
+
+**Measured 2026-12-12, and the exposure is structural rather than actual.**
+Across `REFERENCE.md`: **171** Declaration excerpts, **194** signatures
+carrying parameters, and **0** documented parameter names that appear nowhere
+in any unit as a parameter. ⚠️ **That check is COARSE and should not be read
+as more than it is** — it asks whether each documented name exists somewhere,
+not whether it is on the right routine in the right position, so it would miss
+two routines' parameters transposed. A real check is buildable: extract each
+Declaration's signature and compare it against the declaration in the unit.
+That is a new gate rather than a fix, and not this entry's to add.
 
 ### L-7 — a declared return type is enforced by nothing
 

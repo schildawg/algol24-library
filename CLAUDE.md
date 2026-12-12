@@ -68,6 +68,48 @@ checking the narrow fix was narrow (an ambiguous overload must still warn),
 and running the whole suite against the new compiler. One half of L-2 was
 untouched and continues as L-4.
 
+### ⚠️ A green result is not evidence until it has been seen red
+
+The rule behind most of what this repository has got right, and behind both
+times it was fooled. A check that cannot fail reads exactly like a check that
+passes, in every report either produces.
+
+Paid for here twice:
+
+- **H-5.** `./test.sh` reported **All 78 tests passed** for `math` while
+  `alg_libmath_round` answered `999999`, because it resolved the installed shim
+  and never ran the C `build.sh` had just written. Seen red only by rebuilding
+  a shim wrong on purpose — after which 6 of 78 failed, which is what proved
+  the gate. The build stamp exists to keep it red-able.
+- **The `file` fixtures.** Six directory tests cleaned up on their last line,
+  so a failed assertion left the fixture and poisoned every later run — ten
+  `MkDir` failures from five directories an interrupted run left behind, and
+  git cannot see an empty directory, so `git status` was clean throughout. The
+  `finally` was trusted only after one assertion was broken in place and the
+  fixture was still removed.
+
+**So: break it on purpose before believing it.** A new gate, a new fixture and
+a repaired test each owe one deliberate failure, and a green suite that has
+never been seen to fail is a claim rather than a measurement.
+
+⚠️ **The sharp corollary is about RECORDED output.** `REFERENCE.md`'s
+examples and any `.expected` file are written from what actually printed, which
+is right for avoiding a typo and worthless for checking a claim — and nothing
+in that instruction says which of the two you are doing. **A recorded output is
+evidence of agreement, never of correctness.** What makes one a check is that
+whoever recorded it knew the right answer independently.
+
+⚠️ **And the worst case is an answer that is PRESENT BUT UNREAD.** The
+compiler project found eleven fixtures contradicting the rule they sat under in
+the same file — both halves machine-readable, neither ever compared, for years
+(`DEFECTS.md` L-8). The same shape is here: `check-reference.py` skips every
+```algol24``` block not followed by a ```console``` one, so **the documented
+signatures in `REFERENCE.md` are read by no check at all**, while the real ones
+sit in the `.a24` files beside them. Measured 2026-12-12 — 171 Declaration
+excerpts, 194 signatures with parameters, 0 documented parameter names missing
+from the units — so it has not bitten, but that check was coarse and would
+miss two routines' parameters transposed.
+
 ⚠️ **Never fix a defect, never work around one silently, and never open the
 compiler to diagnose one.** The user creates the defect in the compiler project
 and fixes it there. `DEFECTS.md` is the list.
