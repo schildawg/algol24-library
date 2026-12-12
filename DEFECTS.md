@@ -128,9 +128,28 @@ family was transcribed from actual output, so the corpus agrees with the
 implementation rather than with the rule; `spec/spec.sh` checks that a citation
 resolves, not that a sentence is true.
 
-**Not this library's to fix, and there is a real fork** — either the Resolver
-learns to locate its refusals, or [ERR-005] is wrong to promise it. Both are
-with the user. Nothing here works around it.
+**Not this library's to fix, and there was a real fork** — either the Resolver
+learns to locate its refusals, or [ERR-005] is wrong to promise it.
+
+⚠️ **The core reports it FIXED, and this entry stays OPEN until a release can
+be measured.** The fix is the first branch: the Resolver locates its refusals.
+That is reported from the core's working tree, not from anything installable,
+and this repository's rule is to verify a fix before closing it and to check
+what it did not change. **Re-run the eight shapes and the two controls above on
+the release that carries it** — expected to be 0.7.0 — and close this then.
+⚠️ **Check the second inconsistency separately**: locating the refusals does
+not by itself reconcile the two messages, so a duplicate `var` may still say
+nothing about which name it means.
+
+⚠️ **AND THE CORE'S ACCOUNT OF WHY ITS CORPUS HID THIS IS THE SAME LESSON AS
+H-5 BELOW.** It reports eleven recorded fixtures that had to gain the excerpt
+they should always have carried, and **four cases that turned out to be EMPTY
+PROGRAMS expecting `exit: 0`** — all of them resolution errors, so nothing ever
+printed a diagnostic to compare against. A case that cannot fail reads
+identically to a passing one in every report. That is the shape H-5 has here:
+78 `math` tests green about C they never ran. Two projects, two gates, one
+failure mode — **a green result is not evidence until it has been seen red.**
+That account is the core's measurement of its own corpus, not this library's.
 
 ### L-7 — a declared return type is enforced by nothing
 

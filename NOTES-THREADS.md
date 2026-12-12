@@ -193,6 +193,30 @@ Four from the core's plan, and a fifth this library asked for:
    whole difference on one carrier, and the test that stops `Queue` being
    written as an alias.
 
+⚠️ **TWO OF THOSE COME FIRST, AND THE CORE ASKED FOR THEM BY NAME.** Having
+been told this library waits for a shipped 0.7.0, it named the two things in
+increment 3 that **its own plan marks as unmeasured** and that it cannot test
+from its side, and asked for them on day one ahead of anything else here:
+
+1. **`Close`'s unwind, exercised by a real section or gate** — a
+   `CriticalSection` whose `Leave` sits in a `finally` inside a coroutine, and
+   a `Gate` reset while a thread waits at it. The core can write conformance
+   cases for the unwind's order and for handler-opacity; what it cannot write
+   is a program that actually holds a lock across one. ⚠️ **The failure mode
+   is a section held forever by a thread that no longer exists** — quiet until
+   the whole scheduler stops. And its cases would be written by the same person
+   who wrote the rule, against the reading that produced it; these would not.
+2. **`Yield ()`'s answer at a call site reached from both sides** — `Delay`
+   called from inside a thread and from the main program in one run, which is
+   §3's argument and the thing nothing in the core exercises, no code in
+   `compiler/` or `vm/` calling a waiting verb from two kinds of caller.
+
+⚠️ **Why the order matters rather than just the coverage:** if these land
+after 0.7.0 ships, a rule about unselectable control flow and a built-in's
+return value are both frozen on a reading rather than a run, and changing
+either afterwards changes what a program means rather than fixing it. So these
+two are tests 1 and 2 of this unit, before the surface is filled in.
+
 ⚠️ **`threads.a24` imports nothing and has no C**, which makes it the fourth
 unit portable as written after `testing`, `strings` and `reflect`, and means it
 moves no `--test` count. Keep it that way.
