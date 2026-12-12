@@ -14,7 +14,65 @@ Three kinds of thing, and the distinction matters:
 
 ## Defects
 
-*None open.* L-4, L-5 and L-6 all closed in 0.3.2; see below.
+### L-7 — a declared return type is enforced by nothing
+
+**Status:** open, confirmed here 2026-12-11 on 0.5.7. ⚠️ **Found by the core
+while reviewing this library's `PROPOSAL-TYPE-PARAMETERS.md`, not by any gate
+here** — it is written up in the compiler project's
+`PROPOSAL-UNTYPED-ASSIGNMENT.md`, and recorded here because it is a language
+fault this library's consumers can be bitten by.
+
+A function declares `: Integer` and answers a String, and every processor
+agrees:
+
+```algol24
+function Untyped (X);
+begin Exit X; end
+
+function Lie () : Integer;
+begin Exit Untyped ('a string'); end
+
+var N : Integer := Lie ();
+WriteLn (N);
+WriteLn (N is Integer);
+```
+
+```console
+interpreted: a string false
+bytecode:    a string false
+compiled:    a string false
+```
+
+⚠️ **So a written return type is a comment.** It is believed by every caller
+and checked by nobody: `var N : Integer` holds a String and `N is Integer`
+answers false, which is a value that cannot exist by the type system a reader
+is relying on. [VAL-001] makes a return an assignment context; it is the one
+context enforced by neither the static half nor the dynamic one.
+
+**Why it matters to this library rather than only to the language.** Every
+`REFERENCE.md` entry documents a return type, and that is what a consumer
+writes their own annotations against. A unit here whose declared return were
+wrong would be believed, and the mistake would surface as a wrong *value* in
+somebody else's program rather than as an error in ours. The compiler's own
+sources have had exactly this class of mis-annotation before — `CLAUDE.md`
+quotes it: *"An unchecked parameter is where a WRONG ANNOTATION lives, and the
+compiler's own source had one."*
+
+#### What the library should do about it
+
+⚠️ **Not fix it, and not work around it** — `DEFECTS.md`'s standing rule. But
+the core's write-up asks for a measurement before it is made to raise, because
+enforcing it will refuse programs that are wrong today and compile:
+
+> emit the guard as a `[WARN]` first, count what it fires on across this
+> repository, the library, `shroom-slots` and `prism`, fix the annotations,
+> then make it raise.
+
+**That count is this library's to supply when the warning exists.** Until then
+the honest statement is that no declared return type here has been *checked*
+by anything, only reviewed — and the review that matters is the one
+`REFERENCE.md` already requires, since a documented signature must be the real
+one.
 
 ## Closed
 
@@ -448,25 +506,62 @@ literal [FUN-014] and cannot ask what directory it is in, which is the same
 wall that put `.so` on every platform and stopped `graph` naming SDL's own
 file.
 
-#### How the library defends against it — and cannot, yet
+#### CLOSED HERE: `test.sh` runs the processor from a copy
 
-⚠️ **There is no defence available today, which is why this entry exists
-rather than a fix.** The honest options are both poor:
+⚠️ **This entry said "there is no library-side fix" and that was wrong.** The
+core pointed out the place this document had quoted and not tried: [FUN-017]
+searches **beside the running binary** *first*. So putting the binary beside
+the local shims is the whole fix.
 
-- **Make the gate fail loudly instead of passing blindly.** `build.sh` can
-  stamp a known symbol into a shim and `test.sh` assert the resolved library
-  carries it. That converts a false pass into an explicit error. It does not
-  make the tests run against the local C — they still would not — it only stops
-  them claiming to.
-- **Point the suite at a source-built processor**, which was proposed and
-  declined: it makes the standard test command depend on a compiler build tree,
-  outside this repository's remit, and does not help either, since `algc`
-  resolves the same installed shims.
+⚠️ **And the thing on the `PATH` is not the binary.** Homebrew installs a
+shell wrapper, which is why a first attempt at this still failed:
 
-⚠️ **Until one of those is in place, treat a green `./test.sh` as covering the
-Algol-24 half only.** The verification recorded in `CLAUDE.md` through library
-v0.3.1 predates the bundling and does cover the C; the 0.4.1 entry cannot be
-confirmed either way.
+```sh
+$ cat /opt/homebrew/bin/algc
+#!/bin/sh
+ALGOL24_LIB="/opt/homebrew/Cellar/algol24/0.5.7/libexec/lib" \
+exec "/opt/homebrew/Cellar/algol24/0.5.7/libexec/algc" "$@"
+```
+
+Copying *that* copies a script whose `exec` lands back in `libexec`, where
+"beside the running binary" is the install again. `test.sh` now reads the
+wrapper's `exec` target, copies the **real** executable beside the shims, and
+runs the suite through it.
+
+**Measured, with `alg_libmath_round` rebuilt to answer a constant:**
+
+| | `math`'s suite |
+| --- | --- |
+| `algc` from the `PATH` | **All 78 tests passed** — blind |
+| the real binary, copied beside the shims | **6 of 78 failed** — caught |
+
+⚠️ **And a build stamp holds it there.** `build.sh` hashes every shim source
+into `ALG_BUILD_STAMP`, compiles it into `libmathffi.so` and writes
+`.build-stamp`; `test.sh` asks the resolved library for it through
+`alg_libmath_build_stamp` and refuses to run if the answer is not that one. An
+installed copy has no such function at all, so the check cannot pass against
+one. That is what stops this regressing quietly a second time — a symlink does
+not work either, being resolved, which the check would also catch.
+
+**What remains open is the diagnostic, not the gate.** Finding this cost a
+deliberate probe; the compiler project's `PROPOSAL-SHADOWED-LIBRARY.md` asks
+for a word on stderr when a bare name resolves past a file of that name sitting
+beside the program, which is what would make the next discovery cost one run.
+
+#### A second thing the wrapper does, which bit a test here
+
+⚠️ **The wrapper sets `ALGOL24_LIB`, clobbering what `test.sh` exports.**
+Measured: with `ALGOL24_LIB="$PWD"` in the environment, a program run through
+the `PATH` `algc` sees `/opt/homebrew/Cellar/algol24/0.5.7/libexec/lib`, and
+through the real binary sees the repository.
+
+So `graph`'s `InstallUserFont Falls Back To ALGOL24_LIB` has been writing its
+probe font **into the Homebrew Cellar** and erasing it again, on every suite
+run since the wrapper appeared. It passed, and the fallback it tests does
+work — but it was exercising the install directory rather than this one, and
+would fail for an unrelated reason on a root-owned install. Running the real
+binary fixes it as a side effect, the export now reaching the program it was
+written for.
 
 ### H-4 — unbounded recursion ends the process with a signal, and takes buffered output with it
 

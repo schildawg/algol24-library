@@ -2,9 +2,43 @@
 
 **From:** the `algol24-library` project, as a user of the language
 
-**Status:** open. Written 2026-12-11, out of `PROPOSAL-MATH.md` — `prism`'s ask
-for typed `Min` and `Max`, which this library declined to answer the way it was
-asked and is answering here instead.
+**Status:** **ANSWERED SMALLER, and not refused.** The core replied the same
+day with `PROPOSAL-UNTYPED-ASSIGNMENT.md`, which solves the demand measured
+here without a type variable: [VAL-001]'s five assignment contexts do not agree
+with each other, a parameter and a return already accepting an untyped
+expression where a declaration, an assignment and a field refuse it. Make all
+five accept, with the guard the parameter context already carries, and the 101
+casts go. **The type variable is left open as a separate decision rather than
+declined** — if a later project measures a demand for a *statically* known
+result type, `of T` is still available.
+
+⚠️ **The reply corrected three of this document's open questions, and two were
+errors rather than open questions.** Verified here on 0.5.7:
+
+- **Open question 1 had the conservative direction backwards.** It offered
+  refusing a mismatched unification as "defensible and the conservative start".
+  Measured, `Min (2.5, 7)` answers `2.5`, `Min ('b', 'a')` answers `a` and
+  `Max (3, 1.5)` answers `3` — all working programs today. Refusing would have
+  broken them, against this document's own promise that nothing already written
+  changes meaning. `T` must degrade to `Any`, never refuse.
+- **Open question 2's cheap answer costs half the benefit.** `Abs` is
+  `Exit 0 - X` and `Sqr` is `Exit X * X` — arithmetic on `T`, which a strict
+  check against an unconstrained type variable must refuse. So "check the body"
+  would retype two of the four routines this document exists to retype, and
+  "do not check it" is what the other two require.
+- **The spelling risk has an answer this document did not find:**
+  `function Min of T (A : T, B : T) : T`, using the `of` the type syntax
+  already has. No new token, and `T` is unmistakable from a class of that name.
+
+⚠️ **And reviewing this document turned up a defect in the language** —
+`DEFECTS.md` **L-7**, a declared return type enforced by nothing. Confirmed
+here on all three processors: a function declaring `: Integer` answers a
+String, `var N : Integer` holds it, and `N is Integer` is false. That is the
+sharper form of what this document was circling: it worried that a type
+variable would "manufacture a promise nothing checks", and a written return
+type already is one.
+
+The ask follows unedited.
 
 **Concerns:** one type variable on a subprogram, substituted at the call. No
 constraints, no bounds, no variance, no inference through a body. A declaration

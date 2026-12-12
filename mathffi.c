@@ -17,6 +17,7 @@
  */
 
 #include <math.h>
+#include <string.h>
 #include <stdint.h>
 
 /* Truncate toward zero, answering an integer.
@@ -93,4 +94,39 @@ int64_t alg_libmath_round (double x)
     if (x <   -9223372036854775808.0)    return INT64_MIN;
 
     return (int64_t) llrint (x);
+}
+
+/* The build stamp, so `./test.sh` can prove which libmathffi.so answered.
+ *
+ * [FUN-017] searches a bare library name beside the running binary, then an
+ * installed library, then the working directory -- and both formulae install a
+ * snapshot of this library. So a processor on the PATH resolves the INSTALLED
+ * shim and a gate built on it tests code it did not compile. DEFECTS.md H-5
+ * has the measurement: 78 tests passed against a Round that answered 999999.
+ *
+ * build.sh hashes every shim source into ALG_BUILD_STAMP and passes it in, so the
+ * value changes whenever this library's C does, and an installed copy -- which
+ * has no such function at all -- cannot answer it. Fills a caller-owned buffer
+ * and answers a count, as everything here does: no function in this library
+ * answers a pointer (DEFECTS.md H-2).
+ */
+#ifndef ALG_BUILD_STAMP
+#define ALG_BUILD_STAMP "unstamped"
+#endif
+
+int64_t alg_libmath_build_stamp (void *out, int64_t max)
+{
+    const char *stamp = ALG_BUILD_STAMP;
+    int64_t     n     = (int64_t) strlen (stamp);
+
+    /* Asked with no buffer, answer the length, so a caller can size one
+     * exactly -- `Buffer.Text` refuses a buffer holding a zero byte. The same
+     * two-call shape `alg_libdos_getenv` uses. */
+    if (out == NULL || max <= 0) return n;
+
+    if (n > max) n = max;
+
+    memcpy (out, stamp, (size_t) n);
+
+    return n;
 }

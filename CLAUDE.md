@@ -359,23 +359,53 @@ match the wrappers.
 
 ## Both processors install a copy of this library, and resolve it first
 
-⚠️ ⚠️ **`./test.sh` DOES NOT TEST THIS LIBRARY'S OWN C, and has not since the
-`algol24` formula began bundling shims.** Measured 2026-12-11 on 0.5.7:
-`libmathffi.so` was rebuilt locally with `alg_libmath_round` returning
-`999999`, and `math`'s suite answered **All 78 tests passed** under `algc`
-*and* under `algvm`. `build.sh` produces the shims; the tests then resolve
-against the **installed** ones and never see them. The C half of every unit is
-ungated until this is fixed.
+⚠️ ⚠️ **`./test.sh` RUNS THE PROCESSOR FROM A COPY, AND THAT IS WHAT MAKES IT
+TEST THIS LIBRARY'S OWN C.** Do not change it back to a bare `algc`.
 
-⚠️ **It is a HAZARD and not a defect: [FUN-017] specifies this order and names
-this exact consequence** — "a unit taken from the working directory may
-therefore pair with a shim taken from an install". The ordering is deliberate
-and the reason is good, so the compiler has nothing to fix. `DEFECTS.md` **H-5**
-records it; `PROPOSAL-SHIM-RESOLUTION.md` asks for the one narrow thing that
-would let this library defend itself, an opt-in redirect that changes what no
-existing program resolves. ⚠️ **What triggered it was a packaging change rather
-than a code change** — the rule needs "a name duplicated in both places", and
-that became true when the formula started bundling shims.
+[FUN-017] searches a bare library name **beside the running binary** first,
+then an installed library, then the working directory — and both formulae now
+install a snapshot of this library's `lib*ffi.so`. So a processor on the `PATH`
+resolves the *installed* shim and never reaches the one `build.sh` just wrote.
+Measured 2026-12-11 on 0.5.7 with `alg_libmath_round` rebuilt to answer
+`999999`:
+
+| | `math`'s suite |
+| --- | --- |
+| `algc` from the `PATH` | **All 78 tests passed** — silently green about code it did not run |
+| the real binary copied beside the shims | **6 of 78 failed** — caught |
+
+⚠️ **AND THE THING ON THE `PATH` IS NOT THE BINARY.** Homebrew installs a
+shell wrapper, so copying what `command -v` finds copies a script whose `exec`
+lands back in `libexec` — the install again:
+
+```sh
+$ cat /opt/homebrew/bin/algc
+#!/bin/sh
+ALGOL24_LIB="/opt/homebrew/Cellar/algol24/0.5.7/libexec/lib" \
+exec "/opt/homebrew/Cellar/algol24/0.5.7/libexec/algc" "$@"
+```
+
+`test.sh` reads that `exec` target, copies the real executable here, and runs
+the suite through it. ⚠️ **A symlink does not work** — it is resolved, so the
+search starts from the real location.
+
+⚠️ **A build stamp keeps it honest.** `build.sh` hashes every shim source into
+`ALG_BUILD_STAMP`, compiles it into `libmathffi.so` and writes `.build-stamp`;
+`test.sh` asks the resolved library for it through `alg_libmath_build_stamp`
+and **refuses to run** if the answer differs. An installed copy has no such
+function, so the check cannot pass against one. That is the guard against this
+regressing quietly a second time. `DEFECTS.md` **H-5** has the whole account;
+its library half is closed and what remains open is the compiler's diagnostic.
+
+⚠️ **`ALGOL24_PROCESSOR` picks another one** —
+`ALGOL24_PROCESSOR=algvm ./test.sh` runs every unit on the bytecode machine
+through the same copy. That is the right way to get the VM coverage an earlier
+`test.sh` change reached for by swapping `algc` out, which would have lost the
+interpreter and tested the installed shims anyway.
+
+⚠️ **The wrapper also CLOBBERS `ALGOL24_LIB`**, which defeated this file's own
+claim about it for as long as the wrapper has existed. See the `graph` note
+below.
 
 ⚠️ **This file said the opposite until 2026-12-11, and the claim was true when
 it was written.** It read: "The `algol24` formula ships **no** `.so` at all,
@@ -662,22 +692,30 @@ as of 2026-12-11 and none of their work is done:
   instead, and the typed overloads declined because they would start warning on
   32 positional call sites here — 10 of them in `REFERENCE.md` — where the
   blocker is assignability rather than overload selection.
-- `PROPOSAL-TYPE-PARAMETERS.md` asks the core for what that implies:
-  `function Min (A : T, B : T) : T`, one type variable substituted at the call.
-  It is deliberately **not** a request that argument types decide overload
-  selection, which [EXP-013] refuses for a good reason — a type parameter fills
-  in one signature's result type and can never change which body runs. It would
-  retype `Abs`, `Sqr`, `Min` and `Max` and delete `prism`'s 101 casts.
-- `PROPOSAL-SHIM-RESOLUTION.md` is the most urgent of the three: until it
-  lands, **`./test.sh` does not test this library's C at all.** ⚠️ **It asks
-  for an opt-in redirect and deliberately NOT for a reordering** — [FUN-017]
-  specifies install-before-working-directory, names this consequence, and gives
-  a sound reason (second place would change which file an existing program
-  opens, where last place can only turn a failure into a success). A variable
-  nobody sets changes what no program resolves, which satisfies that objection
-  rather than arguing with it. The behavior itself is `DEFECTS.md` H-5, a
-  hazard. A first draft of the proposal presented the mechanism as a discovery
-  and asked for the refused reordering; both are corrected in it.
+- `PROPOSAL-TYPE-PARAMETERS.md` asked the core for
+  `function Min (A : T, B : T) : T` and was **answered smaller, not refused.**
+  The core's `PROPOSAL-UNTYPED-ASSIGNMENT.md` found that [VAL-001]'s five
+  assignment contexts disagree — a parameter and a return already accept an
+  untyped expression where a declaration, an assignment and a field refuse it —
+  so making all five accept, with the guard the parameter context already
+  carries, retires the 101 casts with no new syntax. The type variable stays
+  available for a later demand. ⚠️ **Two of that document's open questions were
+  errors**, both now recorded in its Status block: refusing a mismatched `T`
+  would have broken working programs, and not checking the body is *required*
+  rather than merely cheapest, since `Abs` and `Sqr` do arithmetic on it.
+- `PROPOSAL-SHIM-RESOLUTION.md` was **declined**, for a recorded decision it
+  never found — the language can read no environment variable, so one honoured
+  for shims and unreachable from the module loader is the trap. ⚠️ **It also
+  stated two falsehoods**, both corrected in its Status block: `ALGOL24_LIB`
+  does **not** reach `.a24` units, and there **was** a library-side fix, namely
+  the first place in the order the document itself quoted. The core adopted
+  that document's own open question 2 instead — a word on stderr when a bare
+  name resolves past a file beside the program — as
+  `PROPOSAL-SHADOWED-LIBRARY.md`.
+- `DEFECTS.md` **L-7** came out of the core reviewing the first of those: a
+  declared return type is enforced by nothing, so a function declaring
+  `: Integer` can answer a String on all three processors. The library owes a
+  count of what a `[WARN]` would fire on here before it is made to raise.
 
 And the two older ones:
 
@@ -756,11 +794,20 @@ lists moving every `--test` count as a cost worth weighing; here it was paid
 deliberately, for a capability a consumer can see rather than for tidier
 internals.
 
-⚠️ **`test.sh` exports `ALGOL24_LIB="$PWD"`, and the fallback test is
-unreachable without it.** The test writes a probe font under a name the working
-directory does not hold, so resolving it proves the second place was tried. A
+⚠️ **`test.sh` exports `ALGOL24_LIB="$PWD"`, and the Homebrew wrapper used to
+throw it away.** The test writes a probe font under a name the working
+directory does not hold, so resolving it proves the second place was tried; a
 run with the variable unset **skips** that one test rather than failing, which
 is why `--test graph.a24` answers 431 either way.
+
+⚠️ **But the wrapper set `ALGOL24_LIB` itself**, so until 2026-12-11 the test
+wrote its probe font into `/opt/homebrew/Cellar/algol24/<version>/libexec/lib`
+and erased it again, on every suite run. Measured: with `ALGOL24_LIB="$PWD"` in
+the environment, a program run through the `PATH` `algc` saw the Cellar and one
+run through the real binary saw this repository. It passed throughout and the
+fallback it tests does work — but it was exercising the install rather than
+this directory, and would fail for an unrelated reason on a root-owned
+install. `test.sh` running the real binary fixes it as a side effect.
 
 ⚠️ **`graph` has a design document, `DESIGN.md`, and it governs.** The unit is
 one world — celled text on a grid at Order 0, Canvas objects above and below

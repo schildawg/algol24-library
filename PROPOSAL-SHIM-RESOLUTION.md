@@ -2,13 +2,43 @@
 
 **From:** the `algol24-library` project, as a user of the language
 
-**Status:** open. Written 2026-12-11, after finding that this library's own
-test suite stopped testing its own C and said nothing about it. ⚠️ **Revised
-the same day: the behavior is SPECIFIED** — [FUN-017] gives the order and names
-this exact consequence. A first draft of this document presented the mechanism
-as a discovery and asked for the one change the rule's own reasoning refuses.
-What is asked for below is narrower and is chosen to satisfy [FUN-017]'s stated
-objection rather than to argue with it.
+**Status:** **DECLINED, for a reason this document did not reach — and it
+contained two false statements.** The core replied the same day with
+`PROPOSAL-SHADOWED-LIBRARY.md`, which agrees the gate problem is real and worth
+acting on, declines the variable asked for here, and proposes **this document's
+own open question 2** instead: a word on stderr when a bare name resolves past
+a file of that name sitting beside the program.
+
+⚠️ **The decline rests on a recorded decision this document never found.**
+`finished/PROPOSAL-LIBRARY-PATH.md` in the compiler project holds it: the
+language **cannot read an environment variable** — there is no `GetEnv`
+built-in — so one honoured by the runtime for shared objects would be
+unreachable from the module loader in `compiler/Parser.a24`, and one spelling
+meaning two different things for the two kinds of file is the trap rather than
+the convenience. This document's argument — that a variable nobody sets changes
+which file no program opens — is correct and answers a different objection than
+the one on record.
+
+⚠️ **Two statements here are false, verified on 0.5.7:**
+
+- *"It is already the half-answer. `ALGOL24_LIB` reaches `.a24` units."* It
+  does not. A unit placed only in `$ALGOL24_LIB` is not found, with or without
+  the variable set, and the failure does not list it among the places tried.
+  `ALGOL24_LIB` is the **library's own** variable, declared in `graph.a24` and
+  read through `dos.GetEnv` for a glyph file. ⚠️ **`CLAUDE.md` already said
+  this correctly**, so this document contradicted its own project's
+  documentation.
+- *"So there is no library-side fix."* There is, and it is the first place in
+  the order this document quotes: [FUN-017] searches **beside the running
+  binary** first. Running the processor from a copy placed beside the local
+  shims reaches them. `test.sh` does that now, with a build stamp to keep it
+  honest — `DEFECTS.md` H-5 has the measurements, and its library half is
+  closed.
+
+**What survives is the half the core adopted**: the magnitude for the
+compiler's own library, and that a packaging change rather than a code change
+turned a sound gate decorative in silence. Both are quoted in the reply. The
+ask follows unedited.
 
 **Concerns:** one opt-in redirect for the file an `external … in 'lib….so'`
 clause names. No reordering, no new syntax, and no change to what any existing

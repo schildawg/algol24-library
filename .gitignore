@@ -13,3 +13,11 @@ out/
 __pycache__/
 .DS_Store
 .file-unit-test*
+
+# ./test.sh runs the processor from a copy placed here, because [FUN-017] looks
+# beside the running binary first and that is the only way the suite reaches
+# this library's own shims rather than the installed ones. DEFECTS.md H-5.
+.build-stamp
+.algc-under-test
+.algvm-under-test
+.shim-stamp-probe.a24

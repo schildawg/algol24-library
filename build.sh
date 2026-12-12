@@ -53,11 +53,26 @@ flags_for () {
 # symbol undefined and worked only because algc had libm. It does, since
 # compiler 0.4.1, and that is a fact about the host and not about this file. A
 # no-op on macOS, where math is part of libSystem.
+# ⚠️ A STAMP, SO `./test.sh` CAN PROVE WHICH SHIM ANSWERED.
+#
+# [FUN-017] searches a bare library name beside the running binary, then an
+# installed library, then the working directory -- and both formulae install a
+# snapshot of this library's lib*ffi.so. So a processor on the PATH resolves the
+# INSTALLED shim, and a gate built on it tests C it never compiled: measured,
+# 78 of math's tests passed against a Round answering 999999. DEFECTS.md H-5.
+#
+# The hash of every shim source goes into libmathffi.so as ALG_BUILD_STAMP and
+# into .build-stamp beside it. test.sh asks the resolved library for it and
+# stops if the answer is not this one.
+STAMP=$(cat ./*ffi.c | shasum | cut -c1-16)
+printf '%s' "$STAMP" > .build-stamp
+
 for SRC in ./*ffi.c; do
     NAME=$(basename "$SRC" .c)
     LINK=$(flags_for "$SRC")
     # shellcheck disable=SC2086
-    $CC $CFLAGS $SHARED -o "lib$NAME.so" "$SRC" $LINK -lm
+    $CC $CFLAGS $SHARED -DALG_BUILD_STAMP="\"$STAMP\"" \
+        -o "lib$NAME.so" "$SRC" $LINK -lm
     echo "lib$NAME.so"
 done
 
