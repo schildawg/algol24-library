@@ -4,14 +4,24 @@
 session the same day, against its `PLAN-THREADS.md` and `PROPOSAL-THREADS.md`
 in the compiler project.
 
-⚠️ **THOSE TWO WERE UNCOMMITTED WHILE THIS WAS WRITTEN AND ARE COMMITTED
-NOW** — `670f030`, branch `threads-design`, PR #45, 1,513 lines between them,
-no code. ⚠️ **Not merged to `main`**, so the citable thing is a pushed branch
-and not the project's history; the strongest citation waits for the merge
-commit, and this line should be updated to it rather than left as a branch SHA.
-`PLAN-THREADS.md` stood at 645 lines there, 23 more than the last state this
-library was notified of, and its sections cited below were spot-checked against
-the committed text rather than trusted from the drafts.
+**Cite `5698b19`** — *"Threads: the proposal, and a design both consumers have
+signed off (#45)"*, on `main` of the compiler project: 1,530 lines across
+`PROPOSAL-THREADS.md` (868) and `PLAN-THREADS.md` (662), no code. Verified here
+on 2026-12-12 — it is on `origin/main`, and the carrier contract states its
+test at its own head.
+
+⚠️ **THOSE TWO WERE UNCOMMITTED WHILE THIS WAS WRITTEN.** The record below
+was built from the working-tree drafts across one day, with five notices
+covering every move, and its sections were spot-checked against the first
+commit of them rather than trusted from the drafts. ⚠️ **The branch commits
+quoted below — `670f030` and `b1a088e` — are PROVENANCE AND NOT A DEPENDENCY,
+which is the whole point of having waited for the merge.** PR #45 was
+squash-merged and `threads-design` deleted, so measured here: `670f030` is
+**not an ancestor of `origin/main`**, the branch is **gone from the remote**,
+and both commits survive only through `refs/pull/45/head`, which points at
+`b1a088e` with `670f030` as its parent — a GitHub-specific ref and a weaker
+guarantee than a project's history. ⚠️ **A SHA on a branch is worth less
+than a SHA in `main`, and this document depended on the difference.**
 
 ⚠️ **THAT SPOT-CHECK FOUND SOMETHING FIVE NOTICES HAD NOT, which is the
 argument for citing a commit made concretely.** At `670f030` the carrier
@@ -22,13 +32,13 @@ downstream, so a reader who read the contract and stopped got the wrong rule.
 A grep over the committed file returned **zero** hits in the contract and two
 in the correction. Nothing short of reading it would have shown that.
 
-Fixed by the core in **`b1a088e`** (662 lines), where line 549 leads with the
-test and the history of how the wording was reached stays at the end of the
-section. ⚠️ **It chose a new commit over an amend so that `670f030` stays
-reachable and this document's citation still resolves** — verified here:
-`670f030` is reachable on `threads-design` locally and at `origin`. §3's rule
-below needed no change, having been stated by its test since `prism` corrected
-it.
+Fixed by the core in **`b1a088e`**, where line 549 leads with the test and the
+history of how the wording was reached stays at the end of the section — and
+that is the version carried into `5698b19`. ⚠️ **The core chose a new commit
+over an amend so the SHA this document cited would not be orphaned**, which
+mattered for the day it took to merge and matters less now that the citation is
+a `main` commit. §3's rule below needed no change, having been stated by its
+test since `prism` corrected it.
 
 ⚠️ **NOTHING HERE IS BUILT, AND NOTHING CAN BE UNTIL THE CORE'S INCREMENT 3
 LANDS.** `threads.a24` rests on `Coroutine`, `Yield` and the lazy walk, which
