@@ -276,6 +276,36 @@ The direct case obeys all three. The laundered case defeats [VAR-003] by
 satisfying it with a promise that [VAL-001] says cannot be made, and the
 compiled run is the case [VAR-006]'s last clause is explicitly about.
 
+⚠️ **AND THE ARGUMENT DOES NOT NEED [VAL-001] READ GENEROUSLY, which is the
+stronger form and is the core's.** This entry first argued from [VAL-001]'s
+silence about returns — an inference about the rule's scope. It is not needed,
+because **a declared return type is already one of [VAL-001]'s contexts and the
+language proves it by converting there.** Measured here on 0.6.0, both
+processors:
+
+```algol24
+function AsDouble () : Double;
+begin Exit 1; end
+```
+
+answers **`1.0`**, with `is Double` true and `is Integer` false. The Integer is
+**widened at the return boundary** exactly as `var D : Double := 1;` widens it,
+and widening is a clause *of* [VAL-001] via [VAR-004] rather than a separate
+rule that happens to apply. ⚠️ **The specification says so in its own
+conformance case**, read at `5698b19`:
+`conformance/0140-widening-at-every-context.a24` carries the line
+`// A parameter and a declared return type.` above
+`function F (X : Double) : Double; begin Exit X; end`, among a declaration, a
+const, an assignment, a field and a parameter.
+
+**So this is an inconsistency INSIDE one context rather than a question about
+which contexts [VAL-001] covers.** The same boundary applies [VAL-001]'s
+widening clause and ignores its assignability clause: it converts an Integer to
+a Double because the rule governs it, and accepts a value the same rule says
+cannot satisfy a written type. That is a narrower and harder claim than the
+first one, and it is the core's — found by it after this library said where to
+look, verified here against the specification and both processors.
+
 ⚠️ **THE FIX IS NOT "REFUSE UNTYPED VALUES", AND THE CORE IS RIGHT TO REFUSE
 THAT.** It cites [VAR-006]'s own note that refusing an untyped value at an
 assignment *"refused correct code, and the wrong trade would have been to
@@ -286,6 +316,14 @@ that acquires a *written* type it does not have, and is then relied on
 downstream. The narrow form is that a subprogram's declared return type should
 constrain its own `Exit` exactly as [VAR-003] constrains an assignment — which
 is what the direct case already does one line away.
+
+⚠️ **AND 0 HERE IS NECESSARY WITHOUT BEING SUFFICIENT.** The number that
+decides whether a fix is a refusal or a warning is what the **compiler's own
+sources** trip on, which is the method [VAR-006]'s note records for its three
+blind spots — *"found by tightening the check and seeing what the compiler's
+own sources tripped on"* — and that measurement needs the tightened check and
+is the core's to take. This library is the smaller and newer program of the
+two, so its zero bounds the blast radius rather than settling it.
 
 **What this library will do:** nothing. It writes no such function; the count
 below is 0. Recorded because a consumer can be bitten, and because
