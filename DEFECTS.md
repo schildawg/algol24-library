@@ -217,106 +217,105 @@ two routines' parameters transposed. A real check is buildable: extract each
 Declaration's signature and compare it against the declaration in the unit.
 That is a new gate rather than a fix, and not this entry's to add.
 
-### L-7 — a declared return type is enforced by nothing
+### L-7 — a declared return type launders an untyped value past the check that refuses it
 
-**Status:** open, confirmed here 2026-12-11 on 0.5.7. ⚠️ **Found by the core
-while reviewing this library's `PROPOSAL-TYPE-PARAMETERS.md`, not by any gate
-here**, and recorded here because it is a language fault this library's
-consumers can be bitten by.
+**Status:** open, re-measured and **RE-SCOPED 2026-12-12 on 0.6.0**, all three
+processors.
 
-⚠️ **The document it was written up in is GONE, and the defect is not.** It
-was the compiler project's `PROPOSAL-UNTYPED-ASSIGNMENT.md`, which was never
-committed there and no longer exists, tracked or untracked — checked
-2026-12-11. The reproduction below was run **here**, on all three processors,
-which is why this entry still stands on its own evidence. That is the argument
-for copying a finding into this file rather than citing someone's draft for
-it.
+⚠️ **THIS ENTRY USED TO SAY "A DECLARED RETURN TYPE IS ENFORCED BY NOTHING"
+AND THAT WAS WRONG.** The core corrected it and the correction was verified
+here: the return-type check **exists and raises**, and it reads **inferred**
+types and follows them through a local.
 
-⚠️ **THE COUNT THIS LIBRARY OWED IS BELOW, MEASURED 2026-12-12 ON 0.6.0**,
-and it is wanted before the check is made to raise rather than after. It is
-recorded now because the core reports **0.6.1** as a defect-fix release ahead
-of 0.7.0, so this is the release it could land in.
-
-| | |
+| what was written | 0.6.0 |
 | --- | --- |
-| subprograms with a **declared return type** | **244** |
-| `Exit` statements inside them | **519** |
-| returning an **untyped call** (`Abs`, `Sqr`, `Min`, `Max`, `Member`, `Invoke`, `New`) | **0** |
-| returning a parameter declared **`Any`** | **0** |
-| returning a local assigned from an untyped call | **0** |
-| returning a name whose type is **inferred from a literal**, not written | **31** |
+| `function F () : Integer;` returning `'text'` | **refused**, `Expected Integer, found String.` |
+| `const Label := 'text';` returned from a `: Integer` function | **refused**, same message |
+| the same through `var Held := Label;` first | **refused**, same message |
+| `const Transparent := -1;` returned from a `: Integer` function | accepted, correctly |
 
-⚠️ **So the answer depends on one decision that is the core's, and the two
-answers are 0 and 31.** If an inferred type satisfies a written return type,
-**nothing in this library warns** and the check can be made to raise with no
-work here. If only a *written* type counts, **31 sites warn** — and every one
-of them is the cheapest case a checker can face: a `const` or a unit-level
-`var` initialised from a literal. Sampled: `const Transparent := -1;`,
-`const KeyClose := #57384;`, `const MouseLeft := 1;`, `var ScreenCols := 0;`,
-`var Emitting := False;`. None is genuinely untyped; all are typed by their
-initialiser.
+So a *known* mismatch is refused today, which is most of what the old wording
+denied. What remains is narrower and sharper.
 
-⚠️ **The method's limits, since the count is only worth its method.** The
-scan reads declarations and `Exit` lines textually and does not type-check, so:
-it detects an untyped *source* rather than proving a mismatch; it cannot see an
-`Exit` whose expression spans lines; and its subprogram attribution is wrong
-where an `external` declaration with no body precedes one — `graph.a24:1660`
-was reported against `SDL_Init` and is really inside
-`ButtonBit (Which : Integer) : Integer`. **The names and the counts are right;
-some of the enclosing-subprogram names in the raw output were not.** A precise
-answer needs the compiler's own checker, which is the core's to run.
-
-A function declares `: Integer` and answers a String, and every processor
-agrees:
-
-```algol24
-function Untyped (X);
-begin Exit X; end
-
-function Lie () : Integer;
-begin Exit Untyped ('a string'); end
-
-var N : Integer := Lie ();
-WriteLn (N);
-WriteLn (N is Integer);
-```
+**The defect is the UNTYPED path, and it is a laundering rather than a gap.**
+The same value, by two routes:
 
 ```console
-interpreted: a string false
-bytecode:    a string false
-compiled:    a string false
+$ algc direct.a24           # straight into the typed variable
+[ERROR] direct.a24: Expected Integer, found an untyped expression.
+      5 |     var N : Integer := Untyped ('a string');
+
+$ algc laundered.a24        # through a function that DECLARES : Integer
+a string
+false
 ```
 
-⚠️ **So a written return type is a comment.** It is believed by every caller
-and checked by nobody: `var N : Integer` holds a String and `N is Integer`
-answers false, which is a value that cannot exist by the type system a reader
-is relying on. [VAL-001] makes a return an assignment context; it is the one
-context enforced by neither the static half nor the dynamic one.
+`Untyped` takes an unannotated parameter and returns it, so its result has no
+type. Assigned straight to `var N : Integer` that is **refused**. Routed
+through `function Lie () : Integer; begin Exit Untyped ('a string'); end` it is
+**accepted**, and `N` then holds a String while `N is Integer` answers
+`false`. ⚠️ **Compiled gives the same two lines**, so this is not an
+interpreter-only slip.
 
-**Why it matters to this library rather than only to the language.** Every
-`REFERENCE.md` entry documents a return type, and that is what a consumer
-writes their own annotations against. A unit here whose declared return were
-wrong would be believed, and the mistake would surface as a wrong *value* in
-somebody else's program rather than as an error in ours. The compiler's own
-sources have had exactly this class of mis-annotation before — `CLAUDE.md`
-quotes it: *"An unchecked parameter is where a WRONG ANNOTATION lives, and the
-compiler's own source had one."*
+⚠️ **AND THE SPECIFICATION IS ON THE REFUSING SIDE, which is what makes this
+a defect rather than a sharp edge.** Read at `5698b19`:
 
-#### What the library should do about it
+- **[VAL-001]**: *"A value **of** type `Any` is not assignable to a written
+  type; only the reverse holds."* It names no exception for a return.
+- **[VAR-006]**: *"A value whose type is `Any`, **or whose type could not be
+  determined at all**, does not satisfy a written type."* And: *"**A type is
+  not a suggestion once it is written.** Where a program declares a type, every
+  value reaching that variable either has the type already or is converted by
+  an expression that says so and checks it. This is what lets a declared type
+  be relied upon — by a reader, and by the C back end, which can only generate
+  a machine representation for a variable whose type it may trust."*
+- **[VAR-003]**: a declared type constrains the initializer and every later
+  assignment.
 
-⚠️ **Not fix it, and not work around it** — `DEFECTS.md`'s standing rule. But
-the core's write-up asks for a measurement before it is made to raise, because
-enforcing it will refuse programs that are wrong today and compile:
+The direct case obeys all three. The laundered case defeats [VAR-003] by
+satisfying it with a promise that [VAL-001] says cannot be made, and the
+compiled run is the case [VAR-006]'s last clause is explicitly about.
 
-> emit the guard as a `[WARN]` first, count what it fires on across this
-> repository, the library, `shroom-slots` and `prism`, fix the annotations,
-> then make it raise.
+⚠️ **THE FIX IS NOT "REFUSE UNTYPED VALUES", AND THE CORE IS RIGHT TO REFUSE
+THAT.** It cites [VAR-006]'s own note that refusing an untyped value at an
+assignment *"refused correct code, and the wrong trade would have been to
+punish a program for the checker's blind spot"* — and it reverted a day's work
+for that rule earlier this week. That note is about a value whose type really
+is right and which the checker cannot see. **This is the other thing:** a value
+that acquires a *written* type it does not have, and is then relied on
+downstream. The narrow form is that a subprogram's declared return type should
+constrain its own `Exit` exactly as [VAR-003] constrains an assignment — which
+is what the direct case already does one line away.
 
-**That count is this library's to supply when the warning exists.** Until then
-the honest statement is that no declared return type here has been *checked*
-by anything, only reviewed — and the review that matters is the one
-`REFERENCE.md` already requires, since a documented signature must be the real
-one.
+**What this library will do:** nothing. It writes no such function; the count
+below is 0. Recorded because a consumer can be bitten, and because
+`var N : Integer` holding a String is the kind of thing that is discovered far
+from where it was caused.
+
+### The count this library owed, and who measured it
+
+⚠️ **The answer is 0, and the proof is better than the scan that first
+produced it.** This repository's own suite is the measurement: the return-type
+check runs on **every compile**, so it has already run over all thirteen units
+many times, and a mismatch among them would have failed a test run. **Thirteen
+units green is the number**, measured by the real checker over the real code.
+That is the core's argument and it is better than mine.
+
+The scan is kept for its inventory of shapes rather than its total: **244**
+subprograms declare a return type, **519** `Exit`s sit inside them, **0**
+return an untyped call, an `Any` parameter or a local assigned from one, and
+**31** return a name typed by its initialiser — `const Transparent := -1;`,
+`const KeyClose := #57384;`, `var ScreenCols := 0;`, `var Emitting := False;`
+among them. ⚠️ **The 0-or-31 fork this library reported DOES NOT EXIST**: the
+checker reads inferred types, so those 31 are checked and correct, and would
+raise if they were wrong.
+
+⚠️ **One limit of that scan is worth keeping beyond this entry**, because the
+next textual scan over `graph.a24` will meet it: a **bodyless `external`
+declaration preceding a subprogram** makes a naive body-extractor attribute the
+following lines to the wrong routine. It reported `graph.a24:1660` against
+`SDL_Init` when the line is inside `ButtonBit (Which : Integer) : Integer`. The
+counts were right; the enclosing-subprogram names were not.
 
 ## Closed
 
