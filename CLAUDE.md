@@ -685,7 +685,7 @@ what the next ask needs to know before it is written. ⚠️ **A proposal is not
 a record of what shipped:** each says what this library wanted, the compiler
 decided, and where the two differ the document says so at its top.
 
-Four live documents sit in the root rather than in `finished/`. Two of the five
+Five live documents sit in the root rather than in `finished/`. Two of the five
 that were live earlier on 2026-12-11 moved to `finished/` the same day:
 `PROPOSAL-REFLECTION.md`, accepted, shipped in 0.3.1 with its unit built, and
 `PROPOSAL-SHIM-RESOLUTION.md`, declined. What is left:
@@ -737,6 +737,36 @@ that were live earlier on 2026-12-11 moved to `finished/` the same day:
   evidence this report did not have — nineteen fields of hand-written resume
   state, a 115-line `case` that only remembers which line comes next, and two
   hitches of 0.5 s and 4.2 s inside call trees no bookkeeping reaches.
+
+- `NOTES-THREADS.md` is new on 2026-12-12 and carries the **consensus reached
+  with the core** over its `PLAN-THREADS.md`: coroutines, virtual threads and
+  carriers in three levels, with **`threads.a24` this library's** — `Thread`,
+  `Spawn`, `Sleep`, `RunThreads`, `CriticalSection`, a `Gate` and the
+  scheduler. ⚠️ **Nothing is built and nothing can be until the core's
+  increment 3 lands**, coroutines being built-ins and a C stack switch.
+  `Queue` is on that surface because the user named it on 2026-12-12 after
+  `prism` asked; the core's plan had listed it as this library's to add, which
+  ⚠️ **a design document has no standing to do** — it names no library's
+  surface. It
+  holds the agreed surface, the three constraints this library brought that the
+  core did not have — the eight-argument cap putting set-then-use protocols in
+  this C, the calls not documented thread-safe that cannot leave one carrier,
+  and `Delay` blocking in C where a scheduler cannot see it — and §4, which is **two
+  faults of this library's own to fix when `finally` ships**. ⚠️ **Those two
+  are NOT in `DEFECTS.md`, deliberately**: that file's taxonomy is the
+  language's, and these are this library's code being wrong. A raise between an
+  open and a close leaks a handle against `fileffi.c`'s table of 32 — 16 for
+  directories — in `ReadAll` and `Entries`; and not one of the four
+  interactive examples guards its teardown, so a raise in an event loop leaves
+  the terminal in raw mode, `crtffi.c` having no `atexit`. ⚠️ **Both are read
+  from the source and NOT reproduced**, one because forcing the raise is
+  awkward and the other because this harness has no tty — which is the same
+  reason `crt`'s own tests cannot see it. `finally` is what fixes the shape of
+  both, which is why they wait for it rather than being worked around now.
+- ⚠️ **The core's two threads documents were read UNCOMMITTED from its working
+  tree**, which is the thing this repository got burned by the day before. So
+  `NOTES-THREADS.md` is written as *what this library agreed to* rather than as
+  a citation, and says so at its top.
 
 And `NOTES-REFLECTION.md`, which is notes rather than a proposal and holds one
 open decision of its own: **the serializer**, the third of the three uses

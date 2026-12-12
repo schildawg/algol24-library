@@ -1,0 +1,518 @@
+# Notes: `threads.a24`, and the two faults `finally` closes on the way
+
+**Status:** open. Written 2026-12-12 out of a consensus reached with the core
+session the same day, against its `PLAN-THREADS.md` and `PROPOSAL-THREADS.md`
+in the compiler project.
+
+⚠️ **THOSE TWO WERE UNCOMMITTED WHILE THIS WAS WRITTEN AND ARE COMMITTED
+NOW** — `670f030`, branch `threads-design`, PR #45, 1,513 lines between them,
+no code. ⚠️ **Not merged to `main`**, so the citable thing is a pushed branch
+and not the project's history; the strongest citation waits for the merge
+commit, and this line should be updated to it rather than left as a branch SHA.
+`PLAN-THREADS.md` stands at 645 lines there, 23 more than the last state this
+library was notified of, and its sections cited below were spot-checked against
+the committed text rather than trusted from the drafts.
+
+⚠️ **NOTHING HERE IS BUILT, AND NOTHING CAN BE UNTIL THE CORE'S INCREMENT 3
+LANDS.** `threads.a24` rests on `Coroutine`, `Yield` and the lazy walk, which
+are built-ins and a C stack switch. What this document holds is the agreed
+surface, the three constraints this library brought that the core did not know,
+and **two faults of this library's own** that are recorded here rather than in
+`DEFECTS.md` because they are mine and not the language's — and that are listed
+together because `finally` is what fixes the shape of both, and `finally` is the
+core's increment 1.
+
+⚠️ **A reply read from a working tree is not a decision**, which this
+repository learned the expensive way the day before this was written —
+`finished/PROPOSAL-SHIM-RESOLUTION.md` and `PROPOSAL-TYPE-PARAMETERS.md` each
+cite a core reply that was never committed and no longer exists. So the
+consensus below was recorded as **what this library agreed to** rather than as
+a citation, and it stayed that way through five notices until the commit above
+existed. If either document moves on the branch, or the merge changes a path,
+this document is the older text.
+
+---
+
+## 1. The division, and the rule that produced it
+
+The core's rule, in the user's words as the core relayed them: **a language
+change is the core's; something the core itself uses is the core's; anything
+else that can be done in the library should be.** With the corollary that
+anything needing a keyword or a declaration form is the core's by definition,
+since the core defines the grammar.
+
+| | where |
+| --- | --- |
+| `finally`; the `for … in` variable rule | core — a keyword, and a language change |
+| `Coroutine`, `Yield`, `Close`; `Next`/`Current` walked lazily | core — built-ins, and a C stack switch is unwritable here |
+| **`Thread`, `Spawn`, `RunThreads`, `Sleep`; `CriticalSection`; the `Gate`; the scheduler** | **this library** |
+| carriers, park/unpark, interlocked operations, per-carrier allocation, `threadvar` | core — unwritable in Algol-24, or a declaration form |
+
+⚠️ **The surface is durable and this is not a staging post.** An earlier draft
+of the core's proposal had the scheduler moving into the runtime at level 3,
+which would have made this work throwaway. That was replaced: the core owes
+primitives, this library owns the surface, and a program written to `Thread`
+runs unchanged when carriers arrive — Loom's bargain.
+
+### The seam this library objected to, and how it was settled
+
+The plan's level-3 table gave the **shared runnable queue** to the core and
+**the scheduler** to the library. ⚠️ **Those cannot be split that way: a
+work-stealing scheduler IS a queue policy.** As written it read as "the policy
+is the library's" and specified "the policy is the core's."
+
+**Settled as (a), which the dividing rule forces rather than merely permits:**
+the core owes **park, unpark and an interlocked compare-exchange reachable from
+Algol-24**, and the queue above them is this library's — because a queue over
+those primitives can be written in Algol-24, so by the rule it must be.
+
+---
+
+## 2. The surface agreed
+
+| | |
+| --- | --- |
+| `Thread` | `Execute`, `Start`, `Terminate`/`Terminated`, `WaitFor`, `Finished`, `Synchronize`, `Queue` |
+| free | `Spawn (Body)`, `Sleep (Ms)`, `RunThreads (Deadline)` |
+| waiting | `CriticalSection` — `Enter`, `Leave`, `TryEnter` — and a `Gate` with `Signal`, `Reset`, `WaitFor (Ms)` |
+| the scheduler | a queue of coroutines and a loop. `Start` makes the coroutine of `Execute` and queues it; `Finished` is its `Done`; `RunThreads` gives each runnable thread a turn until the deadline |
+
+Free Pascal's `TThread` shape, named as this language names things. On one
+carrier nothing blocks: everything that waits yields.
+
+**`Queue (Method)` is Free Pascal's `TThread.Queue`, the asynchronous
+counterpart of `Synchronize`**: hand the work to the main carrier and **keep
+going** rather than block until it has run. `prism` asked for it on
+2026-12-12, through the core, for throughput — blocking a meshing carrier
+until the main thread's next frame throws away the parallelism the carrier
+existed for — and its case is a mesh upload: build on a carrier, hand the
+buffers over, carry on meshing. `Synchronize` stays right for anything that
+needs an answer back. `Queue` is not a top-level name in any of the thirteen
+units, checked.
+
+⚠️ **It reached this surface by being NAMED, which is the whole of why it is
+here.** The core's plan first listed it as this library's to add; on objection
+it became *asked for, not agreed*, and the user named it on 2026-12-12 — "on
+the surface if `prism` needs it", which `prism`'s own ask and its reason
+answer. `CLAUDE.md` has the author naming the unit *and the methods within it*,
+and the core put the general form better than this library did: **a design
+document does not name a library's surface, and the core has no standing to.**
+The boundary runs both ways, which is why it held — a peer cannot hand the core
+authority its user has not given, so the core cannot hand this library any
+either.
+
+⚠️ **AND `Queue` IS NOT A NO-OP AT LEVEL 2 EITHER**, which matters for the
+same reason `Synchronize` is not. With one carrier `Synchronize` runs the body
+**now**; `Queue` runs it at the **next scheduler turn** and returns at once.
+Those are different and observable on one carrier, so both members have honest
+level-2 semantics and neither is a member that appears to work and does
+nothing — the `AppendFile.Seek` rule, satisfied by both rather than excused
+for either.
+
+⚠️ **It is `Gate` and not `Event`, and the reason is the use rather than the
+clash.** `graph.a24:2307` and `crt.a24:352` each declare a class `Event`
+already, deliberately, because `uses` is not transitive. A third would be a
+third. But [MOD-013] puts the refusal **on the use, not on the import** — so
+the existing pair is legal and only a bare `Event` in a file importing both is
+refused. What decides it is that consumers *write* this name:
+`REFERENCE.md:2420` documents `constructor Event (Kind, Key, X, Y, …)`.
+⚠️ **[MOD-017] is NOT the rule here** and the core's first draft cited it; that
+rule is a top-level *subprogram* beating a class *member*, and every `Event` in
+question is a class.
+
+`Gate` over `Latch` because the thing has `Reset`: a latch is one-way in every
+other language's vocabulary — Java's `CountDownLatch` opens once and stays
+open — where this is manual-reset. You open a gate, you close it, threads wait
+at it. `ThreadEvent` reads like a name that lost an argument.
+
+⚠️ **`Synchronize` is NOT a no-op at level 2, and must not be written as one.**
+With one carrier, running the body inline **is** the correct semantics; at
+level 3 it becomes "hand it to the carrier that owns the main thread." So it
+runs the body, and its doc comment says *correct here, load-bearing later*.
+The rule it answers to is this library's own: `AppendFile.Seek` is **refused
+rather than ignored**, because a member that appears to work and does nothing
+is worse than one that refuses.
+
+### The tests this unit owes
+
+Four from the core's plan, and a fifth this library asked for:
+
+1. a thread per item of a list, each seeing its own — which is what the
+   `for … in` variable fix is for;
+2. a section held across a `Yield` keeping a second thread out;
+3. `WaitFor` raising what ended `Execute`;
+4. `Sleep` in one thread not stopping the others;
+5. ⚠️ **a `Gate` reset while a thread waits at it not losing the wakeup** —
+   where every hand-rolled one goes wrong.
+6. **`Queue` deferring and `Synchronize` not**: a `Queue`d body has not run
+   when `Queue` returns and has run by the caller's next turn, where a
+   `Synchronize`d one has run before `Synchronize` returns. That is the pair's
+   whole difference on one carrier, and the test that stops `Queue` being
+   written as an alias.
+
+⚠️ **`threads.a24` imports nothing and has no C**, which makes it the fourth
+unit portable as written after `testing`, `strings` and `reflect`, and means it
+moves no `--test` count. Keep it that way.
+
+---
+
+## 3. The three constraints this library brought
+
+All three were accepted into the core's plan.
+
+### `graph.Delay` and `crt.Delay` block in C, and a scheduler cannot see them
+
+`graph.a24:1234` calls `SDL_Delay`; `crt.a24:1227` calls `CrtNap`, a nanosleep.
+Both present a frame first and both sit in every animation and event loop
+anyone writes. Under level 2 either one stops **every** virtual thread, and
+`threads.a24` exporting `Sleep` does not help, because the call already written
+says `Delay`.
+
+⚠️ **This cannot be fixed from `threads.a24`.** Making `graph` or `crt` depend
+on it would force every `graph` consumer to say `uses threads` merely to draw,
+and would make a bare `Delay` ambiguous between three units — the precedent
+that already keeps `Delay` out of `sound`.
+
+**The answer agreed, and it is one built-in rather than two:** `Yield ()`
+becomes a **function answering whether it gave way** — true where there was a
+resumer, false where there was none — so a caller asks by doing and needs no
+second predicate. Both arities answer it, so `Yield (V)` does too.
+
+⚠️ **The function form is not merely cheaper, it is the only correct one.**
+The question is not *"is there a scheduler"* but *"am I, at this call site, on
+something that can give way"* — and those differ in the case that matters:
+`graph.Delay` is called from inside a thread **and** from the main program that
+called `RunThreads`, in the same run. From a thread there is a resumer and it
+must give way; from the main program there is none and it must nap. A global
+predicate answers one thing for both.
+
+So each `Delay` becomes:
+
+```algol24
+var Until := clock () + Ms / 1000.0;
+
+if Yield () then while clock () < Until do Yield ();
+else CrtNap (Ms);
+```
+
+⚠️ **`clock ()` ANSWERS SECONDS [RT-012], AND THE CORE'S OWN SNIPPET GOT THIS
+WRONG BY A FACTOR OF A THOUSAND.** It read `Clock () + Ms`. The spelling is
+lowercase and the unit is seconds as a Double; this library's tests show the
+scale — `crt.a24:2738` asserts `clock () - Before < 0.05` for fifty
+milliseconds, `sound.a24:731` asserts `>= 0.4` for four hundred. The trap is
+already in `CLAUDE.md` in capitals because a unit here paid for it once.
+
+⚠️ **Keep `Delay (0)`'s early exit BEFORE the `Yield ()`.** `graph.Delay`
+presents and then returns on `Millis <= 0`, and it is a verb people call for
+the present alone; putting the yield first would quietly make it a yield point.
+
+#### The busy-wait, and why it needs no reservation after all
+
+The shape above leaves a thread in `Delay` runnable, spending a scheduler turn
+per pass to check its clock. For frame pacing that is the behavior wanted; for
+a long sleep it is waste. The fix is a deadline riding on `Yield (V)`, with the
+scheduler declining to resume a thread before the time it yielded.
+
+This library asked for that reading to be **reserved** at `Yield (V)`, so
+`graph.Delay` could write a bare Double and be understood.
+⚠️ **The core declined, correctly, and the better answer is that no
+reservation is needed.** `Yield (V)` sets `Current` and gives way;
+**what a resumer makes of `Current` is the resumer's**, and the language
+already has two readings of it — a `for … in` makes it the loop variable, and
+this library's scheduler may read a Double as *do not resume me before this
+clock value*. So `graph.Delay` writes a bare Double with no import and no
+knowledge of who reads it, which is the whole of what was needed, and the core
+states nothing about a scheduler's policy — which under (a) is this library's.
+**The reading belongs in `RunThreads`' documentation, not in the core's rule.**
+
+⚠️ **A generator is untouched by it**, which was the real worry: a generator
+is resumed by `for … in` and never by this scheduler, so a coroutine yielding
+Doubles walks exactly as it reads.
+
+⚠️ **BUT A THREAD'S `Current` IS NOT FREE, AND THE ARGUMENT RECORDED HERE FOR
+THAT WAS WRONG.** The core's reasoning was that the cost is narrow because *"a
+thread's `Current` has no consumer but its resumer"*. `prism` named the obvious
+consumer on 2026-12-12: **the program.** Reporting a loader's progress as
+`Yield (Fraction)`, a Double between 0 and 1, is the natural thing to write —
+and this scheduler would read it as a clock value already long past. Harmless
+rather than a stall, but **taken**. So the cost is a thread's yielded *value*,
+not merely a Double nobody wanted; it is still narrower than the reservation
+would have been, and not as narrow as was claimed here.
+
+⚠️ **So it must be documented at `Thread` as well as at `RunThreads`.** A
+program writing `Yield (0.5)` and getting nothing wrong but nothing useful is
+the quiet failure this language's diagnostics exist to avoid. Progress goes
+through a field on the thread.
+
+**And there is a cheaper policy than taking the Doubles, which is this
+library's to choose under (a): read a NEGATIVE Double as the deadline.**
+`clock ()` answers seconds since the epoch [RT-012], so a deadline is a large
+positive number and `Yield (-(clock () + Ms / 1000.0))` is unmistakable. A
+progress fraction in 0 … 1, a count, an index and a plausible clock value all
+stay free, and `graph.Delay` can still write it with no import, a negation
+needing nothing. What it takes is only a thread yielding a *negative* Double
+meaningfully, which is a far smaller taking than all of them.
+⚠️ **Unmeasured and undecided** — weigh it against the field when
+`RunThreads` is written, since a field may simply be better than any reading
+of `Current` at all.
+
+⚠️ **AND THE QUESTION MAY DISSOLVE RATHER THAN BE DECIDED.** `prism` said on
+2026-12-12 that it would report progress through a field **regardless**, which
+is the only consumer of a thread's `Current` anybody has named. If nothing
+wants it, no reading of it needs protecting and the plain positive deadline is
+free again. **So establish whether anything wants a thread's `Current` before
+choosing a policy for it** — the measurement comes first and the negation is
+only worth its oddity if the answer is yes.
+
+#### A bare `Yield ()` inside a coroutine a `for … in` walks IS an iteration of that loop
+
+Found here 2026-12-12 after the consensus, and it is the **converse** of the
+worry above rather than the same one. `Yield ()` answering **true** means *a
+resumer exists*. It does **not** mean a scheduler exists — and `for … in` over
+a coroutine is a resumer, the plan's sixth structural protocol taking `Current`
+as each element.
+
+⚠️ **The core checked it against its own protocol rather than agreeing, and
+both halves hold.** Its account: `for var X in B do S` runs
+`while B.Next () do begin X := B.Current; S end`; `Next` is `Resume` for a
+coroutine; and **`Current` after a bare `Yield ()` is `nil`.** So:
+
+- every bare `Yield ()` **produces an iteration** of the consumer's loop,
+  carrying **`nil`** as the element;
+- and **the wait completes at the consumer's pace rather than the clock's**,
+  the loop advancing only when the consumer pulls again. A `Delay (16)` inside
+  a walked generator emits as many `nil`s as it takes pulls for sixteen
+  milliseconds of wall time to pass.
+
+⚠️ **THE RULE IS WIDER THAN WAITING, which is the core's correction and the
+more useful statement.** It is not *a verb that waits*; it is **any bare
+`Yield ()` inside a coroutine a `for … in` walks.** A waiting verb is the
+common case, and the proposal's own reason for the bare form is another —
+`prism`'s `MakeOrb` giving way after each band, then someone walking `MakeOrb`
+as a generator. ⚠️ **Phrase the doc comments the wide way**, because the
+narrow one invites the next reader to reason that their yield is fine since it
+is not a wait.
+
+⚠️ **This needs no core change, and asking for a guarantee would be wrong.**
+The core cannot distinguish a scheduler from a `for … in` resumer without
+knowing what a scheduler is, which under (a) it deliberately does not. The
+call-site argument that settled `Yield`'s shape is what produces this: *"am I
+on something that can give way"* is the right question, and a `for … in` is a
+truthful **yes** to it that is useless to `Delay`.
+
+**So it is a documented constraint of this library's**, and it belongs on
+`graph.Delay`, `crt.Delay` and `threads.a24`'s `Sleep` alike. The failure is
+loud rather than silent — a visible loop handed `nil`s — which is the one
+merciful thing about it.
+
+⚠️ **NOT A MEASUREMENT, ON EITHER SIDE.** Nothing of this is built, so this
+is a reading of the agreed design — mine for the consequence, the core's for
+the desugaring and for `Current` being `nil`, which is its design's author
+reading its own design rather than a program's output. **Re-check both against
+the shipped `for … in` protocol before this reaches a doc comment.**
+
+The core had first offered its check as a verification; on this objection it
+**re-attributed both halves to the design in `PLAN-THREADS.md` itself** and
+recorded there who had to correct whom. ⚠️ **That exchange is also the first
+exercise of the obligation this document's header relies on** — the core
+notified this library on 2026-12-12 that the cited section had gained two
+sentences and lost no substance, so nothing recorded here is contradicted.
+A citation of an uncommitted document is only as good as that notice, which is
+why the header says where it was read from.
+
+**Exercised a second time on 2026-12-12**, after `prism` reviewed the plan: the
+three items that reach this library are §2's `Queue` ask and the two
+corrections above, the document stood at 593 lines, and the core withdrew a
+claim of its own about where `prism` had drawn its level-3 seam — it had read
+the cube-chunk mesher rather than `PlanetMesher`. Nothing recorded here cited
+that claim, so that notice was for the mechanism rather than for this record.
+
+**A third time the same day, and this one did touch §2.** The plan had listed
+`Queue` in the library's table as this library's to add; on the objection it
+now reads **asked for, not agreed**, says it enters the surface when the user
+names it, and states that **the core has no standing to override that** — a
+design document does not name a library's surface. 622 lines. ⚠️ **The
+boundary runs both ways and that is why it held**: a peer cannot hand the core
+authority its own user has not given, so the core cannot hand this library any
+either.
+
+**A fourth time**, the plan taking *measurement before policy* over its own
+weigh-the-two-options framing for the deadline reading. **A fifth**, `Queue`'s
+row going plain once the user had named it to both sessions, with the round it
+spent as *asked for, not agreed* kept above it in the plan for the reason's
+sake. ⚠️ **Five notices against a mechanism promised once is the only
+evidence worth having that citing an uncommitted document means anything.** It
+is still worth less than citing a committed one, which is why this header
+stands unsoftened rather than being relaxed now that the notices have earned
+it.
+
+### A shim protocol spanning more than one foreign call is shared state in C
+
+⚠️ **[FUN-014]'s eight-argument cap is why this library has set-then-use
+protocols in its C**, so the cause is the language's and the defence is this
+library's. `graphffi.c:293-305` says it outright: the target framebuffer "is
+set once rather than passed each time", and the stamp style is "state rather
+than parameters because a foreign call takes at most eight arguments and the
+stamp already uses all eight." **26 `StampTarget`-then-`StampCell` sequences in
+`graph.a24`.**
+
+`dos.Exec` is the worse one, being four steps — `dos.a24:281-298` does
+`RawArgReset ()`, then `RawArgPush` per argument, then `RawSpawn` — over
+`static char *args[1024]` and `static int64_t arg_count` at
+`dosffi.c:385-386`. The vector is built one argument per call because packing
+needs a separator and no byte is safe.
+
+With no preemption these are safe at level 2 **only because nothing inside
+them yields.** ⚠️ **And the thing level 2 most wants from `dos` is exactly what
+breaks it.** `REPORT-CONCURRENCY.md` §6 argues a tasks unit should block rather
+than sleep; at level 2 a blocking `waitpid` stops every virtual thread, so it
+must yield instead — and the day `Exec` yields while waiting, two threads
+interleave their argument vectors and a program runs with **another thread's
+arguments, silently.**
+
+⚠️ **So the rule is not only "take a section where state is shared". It is
+that a section must cover the WHOLE protocol**, from the reset to the spawn,
+from the target to the stamp. This library owns writing that down.
+
+### Carriers are for computation; what fails is a call not documented thread-safe
+
+⚠️ **STATE THE RULE BY WHAT IT TESTS, NOT BY WHICH UNITS IT NAMES.** This
+section first read *"the four device units stay on one carrier"*, which
+`prism` corrected on 2026-12-12: `SDL_GetTicksNS` runs throughout its build
+path and SDL documents it as safe from any thread, so naming units is the wrong
+axis. **The test is a call not documented thread-safe.** The four units below
+fail it and the counting stands unchanged; what the rewording buys is a rule
+that reaches someone auditing a fifth unit — or their own shims, as `prism`'s
+`sdl3.a24` is, which a rule naming these four could never have reached.
+
+Counted 2026-12-12: `crtffi.c` 24 statics, `fileffi.c` 17, `soundffi.c` 13,
+`graphffi.c` 11, `dosffi.c` 10, `timeffi.c` 2, `randomffi.c` 1, `mathffi.c` 0.
+The four that decide it:
+
+- ⚠️ **`randomffi.c:64` is ONE `static uint64_t state` — the whole generator.**
+  Two carriers drawing from it interleave the stream and seed-determinism dies,
+  which is the property every `random` test and five `REFERENCE.md` examples
+  rest on.
+- ⚠️ **`soundffi.c` has run a real second thread all along.**
+  `want.callback = mix` at `soundffi.c:174` is SDL's audio callback, which is
+  why `tone_hz` and `tone_amp` are `volatile`. So this library has already had
+  to reason about a thread — on exactly two variables.
+- `graphffi.c`'s `target` and `stamp_*` are the set-then-use state above, and
+  SDL requires its event pump and rendering on the thread that created the
+  window, which on macOS is Cocoa's main thread.
+- `crtffi.c` holds the saved termios mode, the saved code pages and the
+  compositor.
+
+⚠️ **This is the opposite axis from `REPORT-CONCURRENCY.md`'s `fork` finding
+and it lands on the same four units.** `fork` **duplicates** those statics;
+carriers **share** them. The core's plan now carries the contract, because
+*"write as if threads are threads"* would otherwise read as a promise this
+library cannot keep.
+
+---
+
+## 4. Two faults of this library's own, to fix when `finally` lands
+
+⚠️ **These are NOT in `DEFECTS.md`, and deliberately.** That file's taxonomy is
+the language's — a defect behaves wrongly, a gap is not offered, a hazard is
+specified and sharp. Both of these are this library's code being wrong, which
+is ordinary work and not a report to anybody. They are recorded here because
+`finally` is what fixes the shape of both, and `finally` is the core's
+increment 1 — so **they are the first thing to do when it ships, before any of
+§2.**
+
+⚠️ **One sequencing note from the core, so its own sources do not read as an
+oversight.** A new keyword has to exist in the checked-in seed before the
+compiler's and VM's own `.a24` sources may lex it, so `finally` **ships in one
+commit and is used in the core's own code in the next**. If the release that
+adds it still shows `vm/Vm.a24`'s `NestedRun` hand-writing one, that is the
+bootstrap and not a miss. **It does not delay this library**: the keyword is
+available to these units the moment the release carries it.
+
+### Fault 1 — a raise between open and close leaks a handle, against a table of 32
+
+`fileffi.c:278` is `#define ALG_MAX_FILES 32`, a fixed table; `fileffi.c:444`
+is `#define ALG_MAX_DIRS 16`, tighter still.
+
+`file.a24:289` `ReadAll` opens an `InFile`, runs a growing read loop, and calls
+`Reader.Close ()` **on the normal path only**. `file.a24:860` `Entries` has the
+identical shape with a `Directory`: open, `while not D.AtEnd () do
+Names.Add (D.Next ())`, then `D.Close ()`.
+
+A raise anywhere between the open and the close leaks one of 32 — or one of 16.
+Reachable through an out-of-memory `B.Resize` as the buffer doubles, through a
+raise out of `Refill`, or through `Names.Add` failing to allocate.
+
+⚠️ **READ FROM THE SOURCE, NOT REPRODUCED.** Forcing the raise is awkward and
+no test here provokes it, so this is a code reading and must not be written up
+as a measurement. ⚠️ **The whole-file layer's other routines want the same
+audit** — `ReadLines`, `WriteAll`, `WriteLines`, `AppendAll`, `CopyFile` — and
+only `ReadAll` and `Entries` have been read for it.
+
+**The fix is `try … finally F.Close (); end`**, which makes the question moot
+rather than answering it. Doing it before `finally` exists would mean
+duplicating the close into an `except` arm and re-raising, at every site, which
+is the workaround `finally` is for.
+
+### Fault 2 — a raise in an event loop leaves the terminal in raw mode
+
+⚠️ **Not one of the four interactive examples guards its teardown.**
+`examples/ide-crt.a24`, `examples/ide.a24`, `examples/jukebox.a24` and
+`examples/piano.a24` each hold exactly **one** `CloseCrt ()` or `CloseGraph ()`
+and **zero** `try` blocks. `crtffi.c` has **no `atexit`**, and `tty_restore`
+runs only from `CloseCrt` (`crtffi.c:285-288`).
+
+So a raise inside an event loop ends the process with the tty still in raw
+mode: the user's shell comes back with no echo and no line editing. `crt.a24`
+has 42 `InitCrt` sites in its tests, each closing at the end, so a failing
+assertion leaves the mode set there too.
+
+⚠️ **ALSO READ FROM THE SOURCE AND NOT REPRODUCED, for a reason worth keeping
+in view: this harness has no tty.** `./test.sh` runs with standard output
+piped, where `crt` emits nothing by design — which is the same reason `crt`'s
+own tests cannot see this. ⚠️ **A fault whose only witness is a real terminal
+is invisible to every gate here**, which is the `crt` half of what
+`examples/ide-crt.a24` exists to catch.
+
+**The fix is `try … finally CloseCrt (); end`** in each example and in the
+tests that go raw. ⚠️ **An `atexit` in `crtffi.c` is the OTHER candidate and
+should be weighed rather than assumed away** — it would also cover a raise the
+examples never see, and it is three lines; against it, this library's standing
+rule is to keep the logic in Algol-24 and the C minimal, and a restore running
+after the unit believes it has closed is a second owner of the same state.
+Decide it when the work is done, not here.
+
+---
+
+## 5. What is still open
+
+1. **The release number of the `for … in` variable fix**, which the core will
+   send. The floor table in `CLAUDE.md` is split three ways already
+   (0.1.6 / 0.3.1 for `reflect` / 0.3.2 recommended) and anything using threads
+   adds a fourth. ⚠️ **Do not guess it** — `finally` and the loop fix may ship
+   in one release or two and the core does not yet know which.
+2. **Whether a yielding `Exec` is wanted at all**, which §3's second constraint
+   makes a design question rather than an addition. It is what level 2 needs
+   from `dos` and it is what exposes the argument vector.
+3. **The serializer**, unchanged and unrelated except in sequencing.
+   `NOTES-REFLECTION.md` §5 argues for building a `tasks` unit first and letting
+   its framing decide the wire format. ⚠️ **That argument now has to be
+   re-made**, because a tasks unit over *spawned programs* and one over
+   *language threads* do not frame a payload the same way, and the second is
+   what is coming.
+
+---
+
+## Appendix: how this was gathered
+
+Line references were read from this repository on 2026-12-12 and the static
+counts came from `grep -c '^static ' *ffi.c`. [RT-012], [MOD-013], [MOD-017]
+and [FUN-014] were read from the specification. The behavior of `clock ()` in
+seconds is asserted by existing tests in `crt.a24` and `sound.a24` rather than
+taken from the rule alone.
+
+⚠️ **No compiler source was read**, and the core's two documents were read as
+reference material in the same way the specification is. The SDL constraints —
+rendering on the creating thread, Cocoa's main thread — are SDL's documented
+requirements and are **not** measured here; nothing in this repository has run
+a second carrier.
