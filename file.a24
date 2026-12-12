@@ -312,23 +312,28 @@ begin
     var B   := Buffer (Cap);
     var Got := 0;
 
-    while True do
-    begin
-        if Got = Cap then
+    // The close is a `finally` because the loop can raise: a growing Resize
+    // can fail and so can a read. Without it the handle leaked, and
+    // `fileffi.c` holds 32 of them.
+    try
+        while True do
         begin
-            Cap := Cap * 2;
+            if Got = Cap then
+            begin
+                Cap := Cap * 2;
 
-            B.Resize (Cap);
+                B.Resize (Cap);
+            end
+
+            var N := Reader.ReadBytes (B, Got, Cap - Got);
+
+            if N <= 0 then break;
+
+            Got := Got + N;
         end
-
-        var N := Reader.ReadBytes (B, Got, Cap - Got);
-
-        if N <= 0 then break;
-
-        Got := Got + N;
+    finally
+        Reader.Close ();
     end
-
-    Reader.Close ();
 
     // Sized exactly, because a Buffer holding a zero byte has no Text and a
     // buffer larger than its contents would refuse on its own trailing zeros.
@@ -502,9 +507,29 @@ begin
 end
 
 
-// The tests write to the working directory and clean up after themselves.
-// A dotted name, so a stray one after a failed run is out of the way.
+// The tests write to the working directory and clean up after themselves --
+// in a `finally` since 0.6.0, so a failed assertion cleans up too. A dotted
+// name, so a stray one after a failed run is out of the way.
+//
+// The directory tests below did neither for a while, and it cost a whole
+// suite run: five `alg-dir-*` fixtures left by an interrupted run made every
+// later `MkDir` fail, and git cannot see an empty directory, so a clean
+// `git status` showed nothing.
 const Scratch := '.file-unit-test';
+
+/// Removes a test fixture if it is there, whichever kind it is.
+///
+/// This exists to be called from a `finally`, and the reason it checks first
+/// is that a raise inside a cleanup REPLACES whatever was leaving [STM-025].
+/// An unguarded `RmDir` in one would report that the directory was missing
+/// and hide the assertion that actually failed.
+private procedure Discard (Path : String);
+begin
+    if not Exists (Path) then Exit;
+
+    if IsDirectory (Path) then RmDir (Path);
+    else Erase (Path);
+end
 
 test 'A File Written Can Be Read Back';
 begin
@@ -869,9 +894,13 @@ begin
 
     var Names := [];
 
-    while not D.AtEnd () do Names.Add (D.Next ());
-
-    D.Close ();
+    // As in `ReadAll`: the walk can raise, and a leaked directory handle is
+    // one of the 16 `fileffi.c` holds.
+    try
+        while not D.AtEnd () do Names.Add (D.Next ());
+    finally
+        D.Close ();
+    end
 
     Exit Names;
 end
@@ -2401,32 +2430,34 @@ test 'Directory Answers Every Entry Once';
 begin
     var Dir := 'alg-dir-test';
 
-    MkDir (Dir);
-    WriteAll (Dir + '/alpha.txt', 'a');
-    WriteAll (Dir + '/beta.dat', 'b');
-    MkDir (Dir + '/sub');
+    try
+        MkDir (Dir);
+        WriteAll (Dir + '/alpha.txt', 'a');
+        WriteAll (Dir + '/beta.dat', 'b');
+        MkDir (Dir + '/sub');
 
-    var D     := Directory (Dir);
-    var Names := [];
+        var D     := Directory (Dir);
+        var Names := [];
 
-    while not D.AtEnd () do Names.Add (D.Next ());
+        while not D.AtEnd () do Names.Add (D.Next ());
 
-    D.Close ();
-    D.Close ();
+        D.Close ();
+        D.Close ();
 
-    AssertEqual (3, Names.Length);
-    AssertTrue ('alpha.txt' in Names);
-    AssertTrue ('beta.dat' in Names);
-    AssertTrue ('sub' in Names);
+        AssertEqual (3, Names.Length);
+        AssertTrue ('alpha.txt' in Names);
+        AssertTrue ('beta.dat' in Names);
+        AssertTrue ('sub' in Names);
 
-    // Neither of the two that are not really entries.
-    AssertTrue (not (Str ('.') in Names));
-    AssertTrue (not ('..' in Names));
-
-    RmDir (Dir + '/sub');
-    Erase (Dir + '/alpha.txt');
-    Erase (Dir + '/beta.dat');
-    RmDir (Dir);
+        // Neither of the two that are not really entries.
+        AssertTrue (not (Str ('.') in Names));
+        AssertTrue (not ('..' in Names));
+    finally
+        Discard (Dir + '/sub');
+        Discard (Dir + '/alpha.txt');
+        Discard (Dir + '/beta.dat');
+        Discard (Dir);
+    end
 end
 
 /// A name is the language's text, UTF-8, and has to mean the same file on
@@ -2440,35 +2471,39 @@ begin
     var First := Dir + '/café ✓.txt';
     var Other := Dir + '/naïve — 日本.txt';
 
-    MkDir (Dir);
+    try
+        MkDir (Dir);
 
-    WriteAll (First, 'one');
-    AppendAll (First, ' two');
+        WriteAll (First, 'one');
+        AppendAll (First, ' two');
 
-    AssertTrue (Exists (First));
-    AssertTrue (not IsDirectory (First));
-    AssertEqual (7, FileSize (First));
-    AssertEqual ('one two', ReadAll (First));
+        AssertTrue (Exists (First));
+        AssertTrue (not IsDirectory (First));
+        AssertEqual (7, FileSize (First));
+        AssertEqual ('one two', ReadAll (First));
 
-    CopyFile (First, Other);
-    AssertEqual ('one two', ReadAll (Other));
+        CopyFile (First, Other);
+        AssertEqual ('one two', ReadAll (Other));
 
-    var Names := Entries (Dir);
+        var Names := Entries (Dir);
 
-    AssertEqual (2, Names.Length);
-    AssertTrue ('café ✓.txt' in Names);
-    AssertTrue ('naïve — 日本.txt' in Names);
+        AssertEqual (2, Names.Length);
+        AssertTrue ('café ✓.txt' in Names);
+        AssertTrue ('naïve — 日本.txt' in Names);
 
-    Erase (Other);
-    Rename (First, Other);
+        Erase (Other);
+        Rename (First, Other);
 
-    AssertTrue (not Exists (First));
-    AssertEqual ('one two', ReadAll (Other));
+        AssertTrue (not Exists (First));
+        AssertEqual ('one two', ReadAll (Other));
 
-    Erase (Other);
-    AssertTrue (not Exists (Other));
-
-    RmDir (Dir);
+        Erase (Other);
+        AssertTrue (not Exists (Other));
+    finally
+        Discard (First);
+        Discard (Other);
+        Discard (Dir);
+    end
 end
 
 /// The test above cannot fail on its own: a library that mangled every name
@@ -2493,28 +2528,30 @@ test 'Entries Answers The Same Names As Directory';
 begin
     var Dir := 'alg-dir-same';
 
-    MkDir (Dir);
-    WriteAll (Dir + '/one', '1');
-    WriteAll (Dir + '/two', '2');
+    try
+        MkDir (Dir);
+        WriteAll (Dir + '/one', '1');
+        WriteAll (Dir + '/two', '2');
 
-    var Walked := [];
-    var D      := Directory (Dir);
+        var Walked := [];
+        var D      := Directory (Dir);
 
-    while not D.AtEnd () do Walked.Add (D.Next ());
+        while not D.AtEnd () do Walked.Add (D.Next ());
 
-    D.Close ();
+        D.Close ();
 
-    var Listed := Entries (Dir);
+        var Listed := Entries (Dir);
 
-    // Lists compare by identity, not content, so the names are checked one
-    // by one rather than with AssertEqual on the Lists.
-    AssertEqual (Walked.Length, Listed.Length);
+        // Lists compare by identity, not content, so the names are checked
+        // one by one rather than with AssertEqual on the Lists.
+        AssertEqual (Walked.Length, Listed.Length);
 
-    for var N in Walked do AssertTrue (N in Listed);
-
-    Erase (Dir + '/one');
-    Erase (Dir + '/two');
-    RmDir (Dir);
+        for var N in Walked do AssertTrue (N in Listed);
+    finally
+        Discard (Dir + '/one');
+        Discard (Dir + '/two');
+        Discard (Dir);
+    end
 end
 
 /// An empty directory is not an error, and answers nothing at all.
@@ -2522,21 +2559,24 @@ test 'An Empty Directory Answers Nothing';
 begin
     var Dir := 'alg-dir-empty';
 
-    MkDir (Dir);
+    try
+        MkDir (Dir);
 
-    var D := Directory (Dir);
+        var D := Directory (Dir);
 
-    AssertTrue (D.AtEnd ());
-    AssertEqual (0, Entries (Dir).Length);
+        AssertTrue (D.AtEnd ());
+        AssertEqual (0, Entries (Dir).Length);
 
-    var Raised := False;
+        var Raised := False;
 
-    try D.Next (); except on E : String do Raised := True; end
+        try D.Next (); except on E : String do Raised := True; end
 
-    AssertTrue (Raised);
+        AssertTrue (Raised);
 
-    D.Close ();
-    RmDir (Dir);
+        D.Close ();
+    finally
+        Discard (Dir);
+    end
 end
 
 /// What is not a directory, and what is not there, are both refused rather
@@ -2545,18 +2585,20 @@ test 'Directory Refuses What It Cannot Read';
 begin
     var Path := 'alg-dir-notadir.txt';
 
-    WriteAll (Path, 'x');
+    try
+        WriteAll (Path, 'x');
 
-    var Refused := 0;
+        var Refused := 0;
 
-    try Directory (Path);              except on E : String do Refused := Refused + 1; end
-    try Directory ('alg-no-such-dir'); except on E : String do Refused := Refused + 1; end
-    try Entries (Path);                except on E : String do Refused := Refused + 1; end
-    try Entries ('alg-no-such-dir');   except on E : String do Refused := Refused + 1; end
+        try Directory (Path);              except on E : String do Refused := Refused + 1; end
+        try Directory ('alg-no-such-dir'); except on E : String do Refused := Refused + 1; end
+        try Entries (Path);                except on E : String do Refused := Refused + 1; end
+        try Entries ('alg-no-such-dir');   except on E : String do Refused := Refused + 1; end
 
-    AssertEqual (4, Refused);
-
-    Erase (Path);
+        AssertEqual (4, Refused);
+    finally
+        Discard (Path);
+    end
 end
 
 /// A closed directory refuses every member but Close, naming the one called.
@@ -2564,25 +2606,27 @@ test 'A Closed Directory Says So';
 begin
     var Dir := 'alg-dir-closed';
 
-    MkDir (Dir);
+    try
+        MkDir (Dir);
 
-    var D := Directory (Dir);
+        var D := Directory (Dir);
 
-    D.Close ();
+        D.Close ();
 
-    var Message := '';
+        var Message := '';
 
-    try D.Next (); except on E : String do Message := E; end
+        try D.Next (); except on E : String do Message := E; end
 
-    AssertEqual ('Next: the directory is closed.', Message);
+        AssertEqual ('Next: the directory is closed.', Message);
 
-    var Also := '';
+        var Also := '';
 
-    try D.AtEnd (); except on E : String do Also := E; end
+        try D.AtEnd (); except on E : String do Also := E; end
 
-    AssertEqual ('AtEnd: the directory is closed.', Also);
-
-    RmDir (Dir);
+        AssertEqual ('AtEnd: the directory is closed.', Also);
+    finally
+        Discard (Dir);
+    end
 end
 
 /// # Examples cites this by name from `SplitPath`.

@@ -40,6 +40,22 @@ mattered for the day it took to merge and matters less now that the citation is
 a `main` commit. §3's rule below needed no change, having been stated by its
 test since `prism` corrected it.
 
+⚠️ **THE SEQUENCING IS DECIDED, 2026-12-12: WAIT FOR A SHIPPED 0.7.0.** The
+core offered to tag a prerelease carrying increment 3 so that this library's
+build reports would land *in* 0.7.0 rather than chase it. **Declined by the
+user**, and nothing is tagged. `threads.a24` is written against 0.7.0 once it
+is released, which makes the bundled core-and-library release **0.8.0**.
+
+⚠️ **The reason the offer was worth declining is this file's own standard.**
+Every verification claim in `CLAUDE.md` is dated against a *released* version,
+and a result measured against a prerelease cites something nobody else can
+install and a number that can still change. The library would also have had to
+hold one condition the offer did not settle — that the prerelease arrive as a
+tool on `PATH` rather than a source build, since *"if you find yourself needing
+to build the language, something has gone wrong with the arrangement."*
+Waiting costs a release of latency and keeps the record honest with no marking
+required.
+
 ⚠️ **NOTHING HERE IS BUILT, AND NOTHING CAN BE UNTIL THE CORE'S INCREMENT 3
 LANDS.** `threads.a24` rests on `Coroutine`, `Yield` and the lazy walk, which
 are built-ins and a C stack switch. What this document holds is the agreed
@@ -440,6 +456,12 @@ library cannot keep.
 
 ## 4. Two faults of this library's own, to fix when `finally` lands
 
+⚠️ **DONE on 2026-12-12, on compiler 0.6.0, which carried `finally`
+[STM-025].** What was fixed, what it cost and what is actually tested is in
+§4.1 below; a **third** fault of the same family turned up while verifying
+0.6.0 and is §4.3. The floor it bought is in `CLAUDE.md` — `file` and `graph`
+to 0.6.0, and two of the four candidates deliberately refused.
+
 ⚠️ **These are NOT in `DEFECTS.md`, and deliberately.** That file's taxonomy is
 the language's — a defect behaves wrongly, a gap is not offered, a hazard is
 specified and sharp. Both of these are this library's code being wrong, which
@@ -457,6 +479,15 @@ bootstrap and not a miss. **It does not delay this library**: the keyword is
 available to these units the moment the release carries it.
 
 ### Fault 1 — a raise between open and close leaks a handle, against a table of 32
+
+**FIXED 2026-12-12.** `ReadAll`'s grow loop and `Entries`' walk are now inside
+`try … finally F.Close (); end`. ⚠️ **The fix is correct by construction and
+is NOT covered by a test, which is the honest position.** The raise cannot be
+driven from a test — it needs an out-of-memory `Resize` or a read error — which
+is why this was recorded as read-not-reproduced in the first place, and adding
+`finally` does not make it reproducible. What IS tested is §4.3's half, which
+has been seen red.
+
 
 `fileffi.c:278` is `#define ALG_MAX_FILES 32`, a fixed table; `fileffi.c:444`
 is `#define ALG_MAX_DIRS 16`, tighter still.
@@ -482,6 +513,17 @@ duplicating the close into an `except` arm and re-raising, at every site, which
 is the workaround `finally` is for.
 
 ### Fault 2 — a raise in an event loop leaves the terminal in raw mode
+
+**FIXED 2026-12-12**, and the shape is worth knowing. Each of the four
+examples' main blocks is 37 to 263 lines, so wrapping one in a `try` meant
+re-indenting all of it. Instead the body became `procedure Run ()` — already
+at one level of indentation — and the main block is now setup, `try Run ();`,
+teardown in the `finally`. The diff is small, the indentation is untouched, and
+the resource discipline reads at a glance. ⚠️ **Verified by compiling all
+four, not by running them**: they are interactive, `ide-crt` paints nothing
+without a tty, and no gate here runs them — which is the same blindness that
+hid the fault.
+
 
 ⚠️ **Not one of the four interactive examples guards its teardown.**
 `examples/ide-crt.a24`, `examples/ide.a24`, `examples/jukebox.a24` and
@@ -511,13 +553,48 @@ Decide it when the work is done, not here.
 
 ---
 
+### Fault 3 — a failing test left its fixture and poisoned every later run
+
+Found 2026-12-12 while verifying 0.6.0, and it had already cost a whole suite
+run: `./test.sh` reported **10 `MkDir failed`** across `file` and `graph`.
+Five `alg-dir-*` directories were sitting in the repository root from an
+interrupted run the previous evening, and each test began with a bare `MkDir`
+that fails on a name already there.
+
+⚠️ **GIT CANNOT SEE AN EMPTY DIRECTORY**, so `git status` was clean
+throughout and the state was invisible to every check this repository has.
+
+⚠️ **The design was already written down and the directory tests had not
+followed it.** The comment above `file`'s tests says they *"write to the
+working directory and clean up after themselves"* and uses a dotted
+`.file-unit-test` so a stray is out of the way; the six `alg-dir-*` fixtures
+used neither the `finally` that would make the first clause true nor the dotted
+name.
+
+**FIXED 2026-12-12.** All six bodies are inside a `try`, with the teardown in a
+`finally` that calls a new private `Discard (Path)`.
+
+⚠️ **`Discard` CHECKS BEFORE REMOVING, and that is load-bearing rather than
+defensive.** A raise inside a cleanup **replaces** whatever was leaving
+[STM-025], so an unguarded `RmDir` in a `finally` would report that the
+directory was missing and **hide the assertion that actually failed** — turning
+a clear test failure into a confusing one. Measured: `Exists` answers **true**
+for a directory, so one guard serves both kinds.
+
+⚠️ **SEEN RED BEFORE BEING TRUSTED.** One assertion was broken in place:
+the run reported `1 of 43 tests failed` and the fixture was **still removed**.
+Before the fix that same failure left `alg-dir-test` behind and every later run
+failed at `MkDir`.
+
+---
+
 ## 5. What is still open
 
-1. **The release number of the `for … in` variable fix**, which the core will
-   send. The floor table in `CLAUDE.md` is split three ways already
-   (0.1.6 / 0.3.1 for `reflect` / 0.3.2 recommended) and anything using threads
-   adds a fourth. ⚠️ **Do not guess it** — `finally` and the loop fix may ship
-   in one release or two and the core does not yet know which.
+1. ~~**The release number of the `for … in` variable fix.**~~ **Answered:
+   0.6.0**, the same release as `finally`, and verified here — `11 22 33` on
+   both processors where `algvm` gave `13 23 33`. It needs no row of its own in
+   the floor table: `threads.a24` will want **0.7.0** for the coroutine
+   built-ins, which is the higher number, and no other unit uses either.
 2. **Whether a yielding `Exec` is wanted at all**, which §3's second constraint
    makes a design question rather than an addition. It is what level 2 needs
    from `dos` and it is what exposes the argument vector.

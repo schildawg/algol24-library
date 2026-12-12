@@ -14,6 +14,124 @@ Three kinds of thing, and the distinction matters:
 
 ## Defects
 
+### L-8 — a resolution error prints no location, where [ERR-005] promises one
+
+**Status:** open, measured here 2026-12-12 on 0.6.0, on the interpreter and the
+bytecode machine alike. ⚠️ **Predates 0.6.0 and is not about `finally`** —
+this library found it in `finally`'s new refusal and reported it as a fault in
+that, and the core corrected the scope: the **Resolver locates none of its
+refusals**, of which it counts twenty-six. The four `finally` ones are
+consistent with the other twenty-two.
+
+**[ERR-005] is explicit**, read at `5698b19`:
+
+> A **parse** or **resolution** error prints a three-line excerpt naming the
+> file, the line and the offending token, and then the message
+
+A parse error does. A resolution error prints the sentence alone:
+
+```console
+$ algc syn.a24                      # parse: located, per the rule
+[ERROR] syn.a24: Expect ';' after expression.
+[ERROR] 3 |     if A then A := 2 else A := 3;
+[ERROR]   |                    ^
+
+$ algc dup.a24                      # resolution: no file, no line, no caret
+Uncaught: Already a variable with this name in this scope.
+```
+
+Four measured here, each in its own two-line program, `algc` and `algvm`
+agreeing:
+
+| what was written | what is printed |
+| --- | --- |
+| `super.M ()` in a class with no superclass | `Can't use 'super' in a class with no superclass.` |
+| `goto Nowhere;` with no such label | `No label 'Nowhere' is in scope.` |
+| `Exit` inside a `finally` | `Can't leave a 'finally' by 'Exit'.` |
+
+**And the duplicate-declaration family, which is where the second
+inconsistency is.** Seven shapes, each in its own small program, measured here
+on 0.6.0:
+
+| what was written | what is printed |
+| --- | --- |
+| `var X` twice, **top level** | `'X' is already defined.` |
+| `var M` then `function M`, **top level** | `'M' is already defined.` |
+| `function Twice` twice, **top level** | `'Twice' is already defined.` |
+| `class C` twice, **top level** | `'C' is already defined.` |
+| `var Y` twice **in a block** | `Already a variable with this name in this scope.` |
+| `var Z` twice **in a procedure body** | `Already a variable with this name in this scope.` |
+| a parameter `W`, then `var W` in the body | `Already a variable with this name in this scope.` |
+| two parameters both named `A` | `Already a variable with this name in this scope.` |
+
+⚠️ **The split is global scope against every local one, and it holds across
+kinds.** Two messages, not three: `var`/`var`, `var`/`function` and
+`class`/`class` all take the **named** message at the top level, while a block,
+a procedure body, a parameter shadowed by a local and two same-named parameters
+all take the **nameless** one.
+
+**Two negative controls, so nobody reads the above as a gap in the check.**
+Shadowing across scopes is legal and silent, correctly:
+
+| | |
+| --- | --- |
+| a counted `for var I`, with `var I` in its body | accepted, prints `9 9` |
+| `var G` at the top level, `var G` in a block | accepted, prints `2` |
+
+⚠️ **ONE FAULT READS TWO WAYS, AND THE LESS USEFUL MESSAGE IS ON THE
+COMMONER PATH.** The top-level message at least names the identifier, and the
+top level is where two declarations are easiest to find by eye; the message
+that names **nothing** — not the identifier, not either site — is the one
+inside a body, which is the commoner case and the place a reader has least
+context. Neither carries a line. So there are **two** inconsistencies and they
+compound: the location gap, and a split in how much the message says. The pair
+is the argument rather than either half.
+
+This library and the core each measured one half and neither had measured the
+other's, which is how the split was found at all.
+
+⚠️ **THE CAUSE IS NOT RECORDED HERE, DELIBERATELY.** The core offered an
+account of its own source — a duplicate check skipped at global scope, with a
+separate pre-pass over top-level declarations, named sites and all. That is its
+reading of its own code, and it is not in this entry: **nothing here reads the
+Resolver**, because this project does not open the implementation to work out
+how something behaves. Every row above is what two processors printed.
+
+⚠️ **That is not scepticism, it is what makes this report worth having.** If
+this library explained the compiler's internals in its own defect list, its
+reports would stop being independent evidence and become a second copy of the
+core's. It also means **nothing in this entry needs retracting if the cause
+turns out to be elsewhere** — it claims only the behavior. The core's own
+prediction from its reading, that the nameless message is unreachable at the
+top level and the named one unreachable below it, is what all eight rows say.
+
+⚠️ **A RUNTIME error is located, which is what makes this look like an
+oversight rather than a policy.** `WriteLn (Undefined);` answers
+`Undefined variable 'Undefined'.` followed by `at undef.a24:2` — a different
+shape from the excerpt, and correctly so, since [ERR-005] governs the front
+end. So of the three kinds, only resolution says nothing about where.
+
+**Why it matters to a consumer of this library:** a duplicate name has two
+sites and the message names neither, so in a unit of two thousand lines the
+reader is told that something is defined twice and left to find both. The
+`finally` case has the same shape — a program with several cleanups is told one
+of them jumps out.
+
+⚠️ **The check itself is CORRECT and static, which this library verified
+before reporting it.** A `finally` containing `Exit 2;` inside a function
+nobody calls still refuses the program, and the `WriteLn` in `main` never runs.
+So the fault is the diagnostic's shape and not the rule's timing.
+
+⚠️ **No gate could have caught it, and the corpus pinned it.** The core
+reports that `conform.sh` compares recorded fixtures and every fixture in this
+family was transcribed from actual output, so the corpus agrees with the
+implementation rather than with the rule; `spec/spec.sh` checks that a citation
+resolves, not that a sentence is true.
+
+**Not this library's to fix, and there is a real fork** — either the Resolver
+learns to locate its refusals, or [ERR-005] is wrong to promise it. Both are
+with the user. Nothing here works around it.
+
 ### L-7 — a declared return type is enforced by nothing
 
 **Status:** open, confirmed here 2026-12-11 on 0.5.7. ⚠️ **Found by the core

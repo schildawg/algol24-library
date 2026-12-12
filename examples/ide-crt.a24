@@ -67,8 +67,12 @@ begin
     Write (' ' + Label + '  ');
 end
 
+/// The program itself, named so that its setup and teardown can be a
+/// `try … finally` around it. Without one a raise here would leave the
+/// screen as the program left it: the terminal still in raw mode, or the
+/// window still open.
+procedure Run ();
 begin
-    InitCrt ();
 
     // Every position derives from the grid -- one-based, storybook: (1, 1) is
     // the corner and (Cols, Rows) the other one. Here the grid is whatever
@@ -306,6 +310,14 @@ begin
             Show ();
         end
     end
+end
 
-    CloseCrt ();
+begin
+    InitCrt ();
+
+    try
+        Run ();
+    finally
+        CloseCrt ();
+    end
 end

@@ -172,8 +172,12 @@ begin
     ShowNote ('');
 end
 
+/// The program itself, named so that its setup and teardown can be a
+/// `try … finally` around it. Without one a raise here would leave the
+/// screen as the program left it: the terminal still in raw mode, or the
+/// window still open.
+procedure Run ();
 begin
-    InitGraph (900, 560, 'Ode to Joy', False);
 
     TextBackground (Blue);
     ClrScr ();
@@ -211,8 +215,16 @@ begin
 
         PerformOnce ();
     end
+end
 
-    NoSound ();
-    CloseSound ();
-    CloseGraph ();
+begin
+    InitGraph (900, 560, 'Ode to Joy', False);
+
+    try
+        Run ();
+    finally
+        NoSound ();
+        CloseSound ();
+        CloseGraph ();
+    end
 end
