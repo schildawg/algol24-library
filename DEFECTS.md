@@ -322,8 +322,24 @@ decides whether a fix is a refusal or a warning is what the **compiler's own
 sources** trip on, which is the method [VAR-006]'s note records for its three
 blind spots — *"found by tightening the check and seeing what the compiler's
 own sources tripped on"* — and that measurement needs the tightened check and
-is the core's to take. This library is the smaller and newer program of the
+was the core's to take. This library is the smaller and newer program of the
 two, so its zero bounds the blast radius rather than settling it.
+
+⚠️ **TAKEN, AND IT SETTLES THE SHAPE OF THE FIX: 114.** The core implemented
+the tightening and then measured it: it **refuses 114 sites in the compiler's
+own sources and leaves the compiler unable to compile itself.** So the two
+numbers are **0 here and 114 there**, and together they say a **refusal is
+wrong and a warning is right** — not because refusing is the wrong idea but
+because 114 correct programs' worth of existing code would stop compiling,
+which is exactly the trade [VAR-006]'s note was written about. That is the
+core's measurement of its own sources, reported 2026-12-12 and not verified
+here; nothing in this library can reach it.
+
+⚠️ **And the order it was done in is the lesson, by its own account.** The
+tightening was implemented *before* the 114 was measured — ten minutes of
+counting would have saved the attempt. **Measure the blast radius before
+building the fix**, which is the same rule as this file's own red-before-green
+one pointed at a change rather than at a check.
 
 **What this library will do:** nothing. It writes no such function; the count
 below is 0. Recorded because a consumer can be bitten, and because
