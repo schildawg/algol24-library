@@ -11,8 +11,9 @@ this unit green under `algvm` without closing the defect. L-10, which §5b and
 this header blamed for the VM gap, is **closed**; **L-12 is closed too**, so
 the suite compiles; and the VM gap outlived both, being the machine's own
 collector, which 0.7.3 narrowed to a band of collection intervals the default
-sits outside. ⚠️ **So the suite is green on all three processors and the unit
-is still not claimed on three**, for the reason §5d measures. Written 2026-12-12 out of a consensus
+sits outside. **§5e has the end of it**: L-11 closed in **0.7.4** — a dangling coroutine
+pointer compared by identity, never a collector — and `threads` **is** now
+claimed on all three processors, on 0.7.4 and not on the floor. Written 2026-12-12 out of a consensus
 reached with the core session the same day, against its `PLAN-THREADS.md` and `PROPOSAL-THREADS.md`
 in the compiler project.
 
@@ -574,12 +575,14 @@ library cannot keep.
 
 ---
 
-## 5. Two faults of this library's own, to fix when `finally` lands
+## 5. Two faults of this library's own, to fix when `finally` lands — and two more found since
 
 ⚠️ **DONE on 2026-12-12, on compiler 0.6.0, which carried `finally`
 [STM-025].** What was fixed, what it cost and what is actually tested is in
 §5.1 below; a **third** fault of the same family turned up while verifying
-0.6.0 and is §5.3. The floor it bought is in `CLAUDE.md` — `file` and `graph`
+0.6.0 and is §5.3; and a **fourth**, unrelated to `finally`, turned up while
+verifying 0.7.4 and is Fault 4 — a test of this unit's asserting a wall-clock
+budget, which is a claim about the processor rather than about `Sleep`. The floor it bought is in `CLAUDE.md` — `file` and `graph`
 to 0.6.0, and two of the four candidates deliberately refused.
 
 ⚠️ **These are NOT in `DEFECTS.md`, and deliberately.** That file's taxonomy is
@@ -705,6 +708,40 @@ for a directory, so one guard serves both kinds.
 the run reported `1 of 43 tests failed` and the fixture was **still removed**.
 Before the fix that same failure left `alg-dir-test` behind and every later run
 failed at `MkDir`.
+
+---
+
+### Fault 4 — a wall-clock budget in a test is a claim about the processor's speed
+
+Found 2026-12-13 while verifying 0.7.4, in
+`Sleep Of Zero Gives Way Once And Does Nothing On The Main Carrier`. Its first
+assertion is `AssertTrue (clock () - Before < 0.010)` over
+`Sleep (0); Sleep (-1);` — two calls that should do nothing — and it failed once
+in 150 runs under `algvm --algol-loop` with `ALG_COLLECT_EVERY=1`.
+
+⚠️ **The two calls were not what blew the budget.** Measured directly in that
+same configuration, twenty iterations of the pair cost **0 ms**; what exceeded
+10 ms was a **collection landing inside the measured window**, which at interval
+1 can happen anywhere. That configuration runs this suite in 8.4 s against
+0.17 s, about fifty times slow.
+
+So the assertion does not test `Sleep`. It tests that nothing else happened
+during two statements, which is a property of the host and the processor rather
+than of this unit, and ⚠️ **a test that can fail for a reason unrelated to its
+own subject will eventually fail for one** — on a loaded machine, in CI, or on a
+slower host. The behavioural half of the same test is sound and untouched: `N`
+goes 1 then 2 across two `RunThreads` calls, which is the give-way the name
+promises.
+
+⚠️ **Not fixed, and deliberately left for the user to scope**, because the
+obvious repairs are all judgement calls rather than corrections: widening the
+bound picks an arbitrary number, dropping it loses the only evidence that
+`Sleep (0)` does not actually wait, and there is no state to assert instead —
+on the main carrier there is no `Thread`, so no `WakeAt` to read. A wall clock
+is the only instrument available for that half, and every bound on it is a speed
+claim. ⚠️ **It is NOT in `DEFECTS.md`**: nothing in the language behaves wrongly
+here, and the one red it produced is accounted for in L-11's verification table
+so that it cannot be mistaken for a residue of that defect.
 
 ---
 
@@ -1176,8 +1213,12 @@ re-measurement and a numeric one did not** — so the band's edges are not a
 finding, they are a snapshot, and what to quote instead is the perturbation: the
 shipped file 0 of 30 at the default against 30 of 30 with one top-level `var`
 added. The inversion is the argument that outlives all of it: interval 1 fails
-15 of 15 and interval 0 passes 15 of 15, so the fault is in **what** is marked
-rather than **when**, and the interval was never the subject.
+15 of 15 and interval 0 passes 15 of 15, so the fault is in **what** is reachable
+rather than **when** the collector looks, and the interval was never the subject.
+⚠️ **This section said "what is MARKED", and that word was the error both
+projects made** — see §5e. The reachability half was right and the marking half
+was an assumption; the cause was a raw pointer compared by identity, which no
+marking check can see.
 
 **What is left is the marking fault.** One added top-level declaration still
 fails 100 of 100 at the default, while the identical file is 0 of 100
@@ -1221,6 +1262,71 @@ before instrumenting either.** The ruled-out list was not wasted — it is what
 made the schedule sensitivity undeniable, and the schedule sensitivity is what
 pointed at a loop rather than at an object — but it was the expensive route to
 a question that cost one command.
+
+---
+
+## 5e. L-11 closed in 0.7.4, and the best argument either project had was wrong
+
+**The cause was not a collector at all.** `closing_co` is a raw
+`ObjCoroutine *` compared by **identity**; a cleanup that raises during a
+coroutine's close jumps past the restore that would have cleared it, so it is
+left naming a coroutine that is over. The next coroutine allocated at that
+address then matches it, and its first `Yield` is told
+`A coroutine cannot yield while closing.` about a close that finished before it
+existed. ⚠️ **That is a symptom this file recorded under 0.7.2, before anyone
+knew the cause** — and the test that finally named it,
+`Enter Is Refused Where Nothing Could Release The Section`, is the one that
+raises out of a held section, which is the path. `Quiesce` closing a thread
+that still holds a lock is what left the pointer dangling.
+
+**`threads` is now claimed on all three processors, on 0.7.4.** The sweep is
+clean at fourteen collection intervals at 20 runs each, the perturbation that
+failed 100 of 100 on 0.7.3 is clean at every one of them, four further
+added-declaration shapes are clean, a second sitting is clean, the compiled
+suite is 40 of 40, and the red control fails 5 of 5. One red in about 1,150
+runs, and it is §5's new Fault 4 rather than the language. ⚠️ **The claim is
+0.7.4's and not the floor's** — below it this unit is red under `algvm`, or
+green by luck.
+
+### The inference that was sound, and the conclusion that was not
+
+⚠️ **THIS IS THE MOST USEFUL THING IN ANY OF THESE SECTIONS.** The argument this
+library contributed — that collecting at *every* safe point fails while
+collecting *never* passes, so the rate is innocent and reachability is at fault
+— is correct, and the core adopted it as its next instrument. The conclusion
+both projects then drew from it, that **marking** was at fault, does not follow.
+A raw pointer compared by identity is a reachability fault that no marking check
+can see, and `ALG_POISON=1` hid it perfectly for a reason that should have been
+a warning in itself: a **withheld body cannot impersonate anything**, so
+poisoning exonerates far more than marking. What settled it was a checker asking,
+after marking and before sweeping, whether any live container still named an
+unmarked object — complete, across sequences, cells and instances, on the
+failing run. Marking had been correct throughout.
+
+⚠️ **So the step from "not the rate" to "therefore the marker" was never argued.**
+It was assumed, because a marker was the only mechanism either project had in
+view, and it felt like the strongest available argument — which is exactly what
+stopped both of us looking for the thing it did not cover. **Name the step from
+"not X" to "therefore Y", and ask what else sits in the gap.** `CLAUDE.md`
+carries it as a general rule beside the two about evidence.
+
+### And the verification rule this cost three releases to learn
+
+⚠️ **THE SWEEP THAT FINDS A SCHEDULE-SENSITIVE DEFECT IS THE SWEEP THAT MUST
+CONFIRM ITS FIX.** 0.7.3 was verified at the default interval only, which is the
+one measurement that could not see what remained, and that is the whole of how a
+wrong close got out — on both sides, since this library accepted the green for
+long enough to write it down. Where a fault moves with the allocation schedule,
+a green at one schedule is not evidence; and a second sitting is part of the
+check, a point's verdict having proved deterministic within a sitting and not
+between sittings.
+
+⚠️ **One more thing shipped alongside, and it is the cleanest evidence either
+project produced.** `prism`'s safe-point placement change only became shippable
+once this was fixed: with the fault live it moved the default **into** a failing
+band, green on their workload and red on this library's from one change. A
+reachability fault makes every scheduling change a lottery, which is why none of
+the three earlier accounts could be made to hold still.
 
 ---
 

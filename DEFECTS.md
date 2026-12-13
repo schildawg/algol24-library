@@ -14,179 +14,6 @@ Three kinds of thing, and the distinction matters:
 
 ## Defects
 
-### L-11 — the VM's own collector mis-marks, and 0.7.3 moved the default clear of it rather than fixing it
-
-**Status:** open, found here 2026-12-13 on **0.7.1** while fixing a liveness bug
-in `threads.a24`; diagnosed by the core the same day, **narrowed in 0.7.3 and
-still open there**. `algvm` is the lone outlier — the interpreter and the C back
-end agree, are correct, and agree with each other on every shape below, 100
-runs each. **Pre-existing**: the core built the machine from the v0.7.1 tag and
-it behaves identically, so no collector change of 0.7.2's introduced it.
-
-⚠️ **THIS ENTRY HAS BEEN WRONG TWICE AND BOTH CORRECTIONS ARE WORTH KEEPING.**
-It was first written up as layout sensitivity around a coroutine `Close`, which
-was the symptom; then as a marking fault the core had diagnosed, which is right
-as far as it goes; and ⚠️ **it was reported closed in 0.7.3 and is not.** What
-0.7.3 fixed is real — the C dispatch loop had no safe point at all, so
-collections fired only where a handler happened to contain a loop of its own —
-and what it bought is that the **shipped file now passes at the default
-interval**. The marking fault underneath it is still there, and one added
-top-level declaration still reaches it every time.
-
-**The signature, unchanged across all three releases**, measured here on this
-library's own file. `algvm` is itself a compiled Algol-24 program, so it runs a
-collector of its own underneath the program it interprets, and that collector
-is the one these levers address:
-
-```console
-$ ALG_COLLECT_EVERY=0 algvm --test threads.a24     # 0 of 10 failed -- never collect
-$ ALG_POISON=1 algvm --test threads.a24            # 0 of 10 failed -- withhold released bodies
-$ algvm --collect 0 --test threads.a24             # the GUEST interval; proves nothing
-```
-
-Disabling the machine's own collector fixes it and withholding released bodies
-fixes it, so it is marking, and the damage needs a released block to be reused
-before it shows.
-
-⚠️ **`--collect 0` STILL DOES NOT RULE THE COLLECTOR OUT**, and it is still the
-trap worth naming: that is the interval of the program *being run*, where the
-machine's own safe points answer to `ALG_COLLECT_EVERY`.
-
-#### What 0.7.3 changed, measured as a window rather than as a pass
-
-⚠️ **THE SHIPPED FILE'S GREEN IS AN INTERVAL THAT LANDS WELL, NOT A PROPERTY OF
-THE UNIT**, and sweeping the machine's own interval is what shows it. There are
-intervals at which `threads.a24` **exactly as library v0.4.1 ships it** fails
-every run — between 3 and 11 of its 34 tests red — while neighbouring intervals
-pass every run, and 0.7.3's default is one of the ones that pass. ⚠️ **A release
-that moves the default clear of a fault has not closed the fault**, and the
-figure that reads as a fix — 0 of 100 runs at the default — is the same kind of
-luck as v0.4.0's 33 of 33 under 0.7.0.
-
-⚠️ **NO NUMBER FROM THAT SWEEP BELONGS IN THIS FILE, AND AN EARLIER VERSION OF
-THIS ENTRY PRINTED A RANGE.** It read "400–40000", measured at six to ten runs a
-point. Re-measured at fifteen to twenty runs, on the same machine and the same
-file: interval 300 failed **20 of 20** where the first sweep had it clean, and
-400 passed **0 of 20** where the first sweep had it failing every run. Three
-back-to-back sweeps then agreed with each other — 300 red 15 of 15, 400 green
-0 of 15, three times over — so a point's verdict is **deterministic within a
-sitting and not stable between sittings**. The core's machine disagrees about
-different points again, which it reported independently. ⚠️ **So the finding is
-that a failing interval EXISTS, not where it is**; an edge is a snapshot of one
-machine in one hour, and quoting one would be the same shelf-life mistake
-`CLAUDE.md` already warns about for what a formula ships.
-
-**What is robust, re-measured in a single sitting after the edges moved:** the
-shipped file **0 of 30** at the default, the same file plus one top-level `var`
-**30 of 30** at the default, and that perturbed file **15 of 15** at interval 1
-against **0 of 15** at interval 0.
-
-⚠️ **AND "COLLECTING MORE OFTEN MAKES IT PASS" IS NOW FALSE, which inverts the
-clue both projects leaned on and is the sharpest thing either has.**
-`ALG_COLLECT_EVERY=1` collects at every safe point there is, and a perturbed
-file fails there too — 15 of 15 — where it passes 15 of 15 at `0`, the collector
-never running at all. If marking were right, collecting at every opportunity
-would be the safest setting available rather than a failing one. So the fault is
-in **what** is marked and not **when**: a reachability bug that some particular
-collection moment exposes. ⚠️ **Which makes the interval a distraction rather
-than the subject** — the core has taken this as its next instrument, and it is
-the reason the missing numbers above cost nothing.
-
-#### The trigger is still any added TOP-LEVEL declaration
-
-One hundred runs of each shape at the default interval, against `threads.a24`
-exactly as library v0.4.1 ships it, under `algvm --test`:
-
-| the shipped file, plus | failed |
-| --- | --- |
-| nothing | **0 of 100** |
-| an unused **local** `var` inside an existing function | **0 of 100** |
-| an unused `private function Unused () : Boolean;` | **100 of 100** |
-| an unused `private function Spare (Now : Double) : Boolean;` | **100 of 100** |
-| an unused `private var Dead : Integer := 0;` | **100 of 100** |
-| an unused `var Dead : Integer := 0;` | **100 of 100** |
-
-⚠️ **ONE ROW OF THE EARLIER VERSION OF THIS TABLE WAS A SYNTAX ERROR IN ALL
-FORTY OF ITS RUNS**, and the correction belongs here rather than in a commit
-message. The private-variable shape was written `private Dead : Integer := 0;`,
-which answers `'private' must precede a declaration.` — `private` is a modifier
-on a declaration, so a top-level private variable is `private var Dead …`. Every
-one of those forty runs failed to compile, on **all three** processors, and was
-counted as a collector failure because the run produced no
-`All 33 tests passed` line and nobody read what it produced instead. Re-measured
-with the spelling it should have had, the row is genuine — but it was not
-evidence when it was written. ⚠️ **So every shape in the table above was put
-through the interpreter first and admitted only on `All 34 tests passed`**,
-which is the gate the first table lacked.
-
-**The same perturbed file on the other two processors**, which is what makes
-this the machine's and not this library's:
-
-| | failed |
-| --- | --- |
-| `algc --test` (the interpreter) | **0 of 100** |
-| `algc --compile --test` then `cc` (the C back end) | **0 of 100** |
-| `algvm --test` | **100 of 100** |
-
-#### What it looks like now, and why that is better
-
-⚠️ **THE FAILURE HAS STOPPED MOVING, WHICH IS THE ONE THING 0.7.3 MADE EASIER.**
-Through 0.7.2 five different tests failed across these shapes with two symptoms.
-On 0.7.3, every failing run of every shape reports the same test and the same
-values:
-
-```console
-$ ALG_COLLECT_EVERY=1 algvm --test threads.a24
-Test: A Section Held Across A Yield Keeps A Second Thread Out . [ FAIL ]
-threads.a24: Assertion failed.  Expected 'A-in A-out B-in ' but got 'A-in B-in '.
-```
-
-That is **mutual exclusion lost**: a second thread entered a `CriticalSection`
-the first was holding, which is what a wrongly swept holder field or waiting
-list looks like from inside — the same shape as the List reading empty that the
-core's trace showed. ⚠️ **`ALG_COLLECT_EVERY=1` plus one added top-level `var`
-is a deterministic reproduction, identical on every run and in both dispatch
-loops**, where every earlier one was statistical. That is the handle to debug
-from.
-
-⚠️ **`--algol-loop` NO LONGER DISCRIMINATES, so the instrument that found this
-cannot find what is left.** The core's own account is that the Algol-24 loop
-passed where the C loop failed, and that the one-line difference was the whole
-diagnosis. On 0.7.3 both loops fail identically — 40 of 40 and 10 of 10 at
-interval 1 — which is consistent with 0.7.3 having given the C loop the safe
-point it lacked, and with the marking fault being underneath both.
-
-⚠️ **STILL DO NOT REDUCE IT, and that advice now has an attempt behind it rather
-than a prediction.** Cutting `threads.a24` down to the one failing test block —
-the interpreter admitting the cut file at `All 1 tests passed` — takes the
-failure to **0 of 10 at interval 1 and 0 of 10 at the default**. The schedule is
-the trigger, so a reduction destroys what it is trying to isolate, exactly as
-the core found when a single `printf` relocated the failure. The deterministic
-interval-1 recipe above is the thing to hand over instead of a smaller file.
-
-**Already ruled out by the core, so this library need not re-test them:** the
-guest collector; global slot width; a mismatch between a unit's roots array and
-the count passed to `alg_roots`; and a coroutine held in a list or an instance
-field across forced collections. That list still stands, and so does the absent
-safe point it ended at — `vm/dispatch.c` having had none was real and is fixed.
-
-⚠️ **One of the core's measurements never did reproduce here and has been
-withdrawn on both sides** — a shape failing 1 of 40, which would have meant this
-library's own liveness flake was mixed into the table. The core could not
-reproduce it either and has not recorded it as a measurement.
-
-**What it costs this library.** `threads` is green on the interpreter (34 of
-34), green **compiled** including its whole suite since L-12 closed, its six
-`REFERENCE.md` examples are correct on all three, and on 0.7.3 it is green under
-`algvm` as well — 34 of 34, 0 of 100 runs failing, and
-`ALGOL24_PROCESSOR=algvm ./test.sh` green across all fourteen units. ⚠️ **It is
-still NOT claimed on three processors, and the reason is now the sweep above
-rather than a red run.** A green that holds only between two collection
-intervals is not a property of the unit, and the next declaration added to this
-file — by this library or by a consumer copying it — lands back in the band.
-⚠️ **Nothing in the unit was reshaped to suit any of this: not to earn a green
-run, and not to keep one.**
-
 ### L-7 — a declared return type launders an untyped value past the check that refuses it
 
 **Status:** open, re-measured and **RE-SCOPED 2026-12-12 on 0.6.0**, all three
@@ -342,6 +169,98 @@ following lines to the wrong routine. It reported `graph.a24:1660` against
 counts were right; the enclosing-subprogram names were not.
 
 ## Closed
+
+### L-11 — a dangling coroutine pointer compared by identity, which looked like a collector for three releases
+
+**Status:** **CLOSED in 0.7.4**, verified here 2026-12-13, the same day it was
+opened. Found here on **0.7.1** while fixing a liveness bug in `threads.a24`;
+**reported closed in 0.7.3 and was not** — this entry's fourth account is the
+first correct one, and the three wrong ones are kept below because each was
+wrong in a way worth recognising again.
+
+**The cause, from the core.** `closing_co` is a raw `ObjCoroutine *` compared by
+**identity**. `alg_coroutine_close` saves and restores it around the resume, so a
+cleanup that *raises* during a close jumps past the restore and leaves it naming
+a coroutine that is already over. That is harmless until the body is handed out
+again — after which the next coroutine allocated at that address satisfies
+`closing_co == co`, and its first `Yield` reports
+`A coroutine cannot yield while closing.` about a close that finished before it
+existed. Releasing a body now forgets the pointer, which is the rule the runtime
+already applied one layer down to its text cache: **any cache keyed on an
+address must be dropped when the block is released.**
+
+⚠️ **THAT EXPLAINS A SYMPTOM THIS LIBRARY RECORDED BEFORE ANYONE KNEW THE
+CAUSE.** `A coroutine cannot yield while closing.` was one of the two symptoms
+written down here under 0.7.2, about a close that had plainly finished. And the
+test that named it — `Enter Is Refused Where Nothing Could Release The Section`
+— is the one that raises out of a held section, so a raise through a close is
+its own path; `Quiesce` closing a thread that still holds a lock is what left
+the pointer dangling.
+
+#### Verified here the way 0.7.3 should have been
+
+The instrument that caught 0.7.3's false close is the instrument that confirms
+this one. ⚠️ **The sweep that finds a schedule-sensitive defect is the sweep
+that has to confirm its fix**, and a run at the default interval alone is what
+let a wrong close through once already. On the installed 0.7.4 keg, against
+`threads.a24` exactly as library v0.4.1 ships it:
+
+| | runs | failed |
+| --- | --- | --- |
+| `ALG_COLLECT_EVERY` ∈ {0, 1, 50, 100, 200, 300, 400, 500, 1000, 5000, 10000, 40000, 50000} and the default, C loop | 560 | **0** |
+| the same sweep, plus one top-level `var` — the shape that failed 100 of 100 on 0.7.3 | — | **0** |
+| four more shapes (two `private function`s, `private var`, a local) at the default and at 1000 | 160 | **0** |
+| the Algol-24 dispatch loop across five intervals | 150 | **1**, and it is this library's own — see below |
+| a second sitting at 300, 400, 1000, 5000, 10000 and the default | 280 | **0** |
+| the suite compiled through the C back end | 40 | **0** |
+
+⚠️ **A second sitting is part of the check now**, because this entry's third
+account was retracted for exactly that: a point's verdict was deterministic
+within a sitting and not between sittings. And the red control came first — one
+assertion inverted fails 5 of 5 under `algvm` 0.7.4 with exit 70 — so every zero
+above is a measurement.
+
+#### The three wrong accounts, and what each was wrong about
+
+1. **Layout sensitivity around a coroutine `Close`.** The symptom read as
+   position-dependence because any added top-level declaration moved it. It was
+   the allocation schedule, which is downstream of the real fault.
+2. **The machine's own collector mis-marking.** Right that the collector was
+   *involved* and wrong about how. `ALG_COLLECT_EVERY=0` fixing it and
+   `ALG_POISON=1` fixing it both pointed at marking — but a **withheld body
+   cannot impersonate anything**, which is why poisoning hid a dangling-pointer
+   fault just as cleanly. What settled it was a checker the core wrote asking,
+   after marking and before sweeping, whether any live container still named an
+   unmarked object. Marking had been correct the whole time.
+3. **Closed in 0.7.3.** The missing safe point in `vm/dispatch.c` was real and
+   its fix shipped, but it only changed *where* collections landed; it moved the
+   default clear of the fault and the suite went green. See the verification
+   above for what that cost and how it is prevented.
+
+⚠️ **AND THE SHARPEST ARGUMENT THIS LIBRARY PRODUCED WAS GOOD REASONING FROM A
+FALSE PREMISE.** Collecting at every safe point failing while never collecting
+passes does establish that the *rate* is innocent and that reachability is at
+fault. It does **not** establish that *marking* is at fault — a raw pointer
+compared by identity is a reachability fault that no marking check can see.
+Both projects agreed on the inference and both were wrong, which is the most
+instructive thing in this entry: **an argument that correctly eliminates one
+explanation has not thereby established the next one.** The step from "not the
+rate" to "therefore the marker" was never argued; it was assumed because the
+marker was the only mechanism either project had in view.
+
+#### One failure in that table is this library's own, and is not a defect
+
+The single red in 150 Algol-24-loop runs is
+`Sleep Of Zero Gives Way Once And Does Nothing On The Main Carrier`, failing its
+first assertion — a **10 millisecond wall-clock budget** over two no-op `Sleep`
+calls. Measured: the two calls themselves cost **0 ms** even in that
+configuration, so what exceeded the budget was a *collection* landing inside the
+measured window, which at `ALG_COLLECT_EVERY=1` can happen anywhere. The
+configuration runs the suite in 8.4 s against 0.17 s, about fifty times slow.
+⚠️ **So that assertion is a claim about the processor's speed rather than about
+`Sleep`**, and it belongs in `NOTES-THREADS.md` with this library's own faults
+rather than here. It is recorded in this entry only so that the one red in the
+table above is accounted for rather than left looking like a residue of L-11.
 
 ### L-12 — a class declared inside a body is `Undefined variable` under the C back end
 
