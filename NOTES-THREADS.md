@@ -746,9 +746,15 @@ one three-line procedure.** That is the claim level 1 was for, and it holds.
    three `finally` arms ran **innermost first** (`left(0) left(1) left(2)`),
    the lock came back to `Held = false, Depth = 0`, neither a typed `except`
    arm nor a catch-all took the unwind, the body did **not** continue past the
-   close, a second `Close` answered `false`, and — measured rather than
-   predicted, the spec saying only that it answers `false` where the body had
-   already ended — a **never-resumed** coroutine answers `true`.
+   close, a second `Close` answered `false`, and a **never-resumed** coroutine
+   answers `true`. ⚠️ **This file said that last one was unpredicted and the
+   specification silent on it, and BOTH were wrong** — corrected 2026-12-13.
+   [RT-039]'s closing sentence is *"One never resumed has nothing on its stack
+   and is closed without running anything"*, which together with *"it answers
+   whether it was closed here"* determines `true`. The sentence quoted here was
+   the one before it. ⚠️ **A misreading of a rule became a request to change
+   it**, caught by the core before it was made — the cost of citing a rule from
+   the sentence that happened to be in view.
    ⚠️ **Its red is the failure mode the core named**: moving `Leave` out of the
    `finally` onto the normal path leaves `held after close: true, depth 3`
    while `Close` still answers `true` and `Done` still becomes `true` — a
@@ -793,7 +799,14 @@ rather than `Done`, and walks a plain class with `Next`/`Current` too.
 
 1. **`DEFECTS.md` L-9**, a real defect: interpreted, an `except` arm's variable
    writes through to the enclosing scope and can silently change an outer
-   variable's value *and type*; the VM and the C back end both scope it. Found
+   variable's value *and type*; the VM and the C back end both scope it.
+   ⚠️ **And the right answer is DERIVABLE, which this file first missed** —
+   three arms may share one name ([STM-023] refusing a duplicate *type*, not a
+   name, checked), while two declarations of one name in a scope are refused
+   [VAR-007], so an arm variable declared in the *enclosing* scope would make a
+   legal three-arm `try` illegal. Each arm must scope its own, as [DCL-008] has
+   a `for` variable do. The interpreter escapes [VAR-007] only by assigning
+   rather than declaring. So [STM-017] needs a sentence, not a decision. Found
    by being bitten — a probe named its coroutine `E` and caught with `on e`,
    and identifiers are case-insensitive [SRC-011]. ⚠️ **This is why the probes
    ran on three processors**: it is the only one of the twelve that disagreed,
@@ -803,13 +816,27 @@ rather than `Done`, and walks a plain class with `Next`/`Current` too.
    field is the obvious shape.
 2. **`DEFECTS.md` H-4 now has the depths, and 119 is a constraint on level 1.**
    A coroutine's stack holds **119** frames interpreted against the main
-   program's **964** — eight times shallower — and dies on a signal with
-   **every byte of already-printed output lost**. Compiled it is 9356; `algvm`
-   refuses cleanly at 4095. So moving a deep recursive walk inside a
-   `Coroutine`, which is exactly the move level 1 asks for, can turn working
-   code into a silent crash on the processor used for development.
-   ⚠️ **`threads.a24` must not recurse per thread**, and a consumer whose
-   thread body is a deep tree needs this number.
+   program's **964**. Compiled it is 9356; `algvm` refuses cleanly at 4095.
+   ⚠️ **This was written up as a coroutine-specific pathology and is NOT one** —
+   corrected 2026-12-13 after the core named the cause, then checked here by
+   sweeping `ulimit -s`: the main depth is perfectly linear in the process
+   limit (964 / 481 / 239 / **118** at 8176 / 4096 / 2048 / 1024 KB) while the
+   coroutine's stays **119** throughout, being allocated independently. At a
+   1 MB process stack the two positions agree to within one frame, so the cost
+   is ≈8.5 KB of C stack per guest frame **wherever** it runs, and the 8× is
+   just 8 MB against a coroutine's 1 MB — a chosen constant, bounded by Windows
+   committing each stack where POSIX leaves it lazy.
+   ⚠️ **The constraint survives the correction**: a walk that is safe today has
+   eight times less room inside a `Coroutine`, and that move is what level 1
+   asks for. `prism`'s mesher is a deep call tree. So **`threads.a24` must not
+   recurse per thread**, and a consumer whose thread body is a deep tree needs
+   the 119.
+   ⚠️ **What was genuinely new here is the LOST OUTPUT, not the depth.** A
+   400-frame recursion inside a coroutine printed nothing at all — not a
+   `WriteLn` that had completed before the coroutine was created. The core had
+   the main-stack signal death on record and had not connected it to the
+   buffer; it makes every signal death in the tree walker look like a program
+   that never started.
 
 ⚠️ **Neither was fixed or worked around here**, per `CLAUDE.md`. L-9 is the
 user's to create in the compiler project; H-4 is a hazard the library defends

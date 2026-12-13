@@ -1108,7 +1108,9 @@ units, 0 failures, `reference: 121 examples run, 0 wrong`,
 shims were rebuilt against it first. What 0.7.0 *did* cost is one new defect
 found by using it, `DEFECTS.md` **L-9**, and a figure worth knowing before any
 unit uses a coroutine: **H-4**'s coroutine stack is 119 frames interpreted
-against the main program's 964.
+against the main program's 964 — not a coroutine pathology but a ≈1 MB stack
+against the process's 8, measured by sweeping `ulimit -s`, and so a constraint
+on any thread body that recurses rather than a fault.
 
 `strings` notes: it is the second unit after `testing` with no `*ffi.c`, and
 `reflect` is now the third — the three that are portable as written, with

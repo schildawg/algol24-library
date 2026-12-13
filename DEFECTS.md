@@ -72,14 +72,32 @@ with a variable whose type silently changed — in a language where
 place a name like `e` is conventional, so colliding with an outer `E`, `e` or
 `Error` costs nothing to do by accident.
 
-**Why this is a defect and not a hazard.** [STM-017] gives the form
-`on e : T do S` and says nothing about the variable's scope, so neither answer
-contradicts the letter of the specification — but **two of the three processors
-cannot both be right**, and the language's own claim is that the three agree.
-What the rule should say is the compiler project's call; that it must say
-*something* is the finding. This library's reading is that the VM and the C
-back end have it right: an arm variable scoped to its arm is what every
-handler in `REFERENCE.md` and in the thirteen units already assumes.
+**Why this is a defect, and why the right answer is DERIVABLE rather than a
+judgment call.** This entry first said only that two of three processors cannot
+both be right, which left the rule looking like a decision somebody had to
+make. ⚠️ **It is not a decision — the specification already forces one
+answer**, by an argument the core supplied on 2026-12-13 and which was checked
+here on both processors before being written down:
+
+1. **Three arms may share one name.** `on e : Alpha`, `on e : Beta` and
+   `on e : String` on one `try` is legal and prints `beta` then `survived`,
+   because [STM-023] refuses a duplicate **type** on one `try` and says nothing
+   about a duplicate name.
+2. **Two declarations of one name in one scope are refused.** `var e := 1;`
+   followed by `var e := 2;` answers `'e' is already defined.` [VAR-007] — in
+   every scope as of 0.6.1.
+
+So if a handler's variable were a declaration in the **enclosing** scope, the
+legal `try` in (1) would be one name declared three times in one scope, which
+(2) refuses. The only reading consistent with both is that **each arm scopes
+its own variable** — which is exactly [DCL-008]'s treatment of a `for`
+variable, one statement along. ⚠️ **And the interpreter escapes [VAR-007] only
+because it ASSIGNS rather than declares, which is the defect itself.**
+
+So `algvm` and the C back end are right, this is not a choice between two
+defensible readings, and [STM-017] needs a **sentence** rather than a decision.
+An arm variable scoped to its arm is also what every handler in
+`REFERENCE.md` and in the thirteen units already assumes.
 
 **What it costs this library today: nothing, checked rather than assumed.**
 The whole suite is green on 0.7.0 and the 121 reference examples are unchanged,
@@ -94,6 +112,10 @@ one.** Every coroutine measurement taken for `threads.a24` agreed across all
 three; this is the single thing that did not, and running only `algc` — the
 development default, and what `./test.sh` uses — would have recorded the
 interpreter's answer as the language's.
+
+**Confirmed independently.** The core reproduced all three shapes on
+2026-12-13, interpreter the outlier in each, and supplied the derivation above.
+The fix is the compiler's; this entry stays open here as the filed record.
 
 ### L-7 — a declared return type launders an untyped value past the check that refuses it
 
@@ -1037,16 +1059,42 @@ process:
 | `algvm` | 4096, then a clean `rc=70` error | 4095, then a clean `rc=70` error |
 | compiled C | beyond 40000, not reached | 9356, then SIGBUS |
 
-⚠️ **119 frames is the headline, and it is EIGHT TIMES shallower than the same
-interpreter's main stack.** A coroutine does not merely have its own stack; on
-the interpreter it has a much smaller one, and the interpreter is the
-development default and what `./test.sh` runs. A recursive descent that is
-perfectly safe in a program becomes a crash when the same code is moved inside
-a `Coroutine`, which is exactly the move level 1 asks consumers to make —
-`prism`'s mesher is a deep call tree.
+⚠️ **A COROUTINE IS NOT A WORSE PLACE TO RECURSE; IT IS A ONE-MEGABYTE PLACE
+TO RECURSE.** This entry claimed the asymmetry was coroutine-specific, which it
+is not — corrected 2026-12-13 after the core named the cause, and then checked
+here rather than taken on trust. Sweeping `ulimit -s` and re-running both
+positions:
 
-⚠️ **And the already-printed output is still lost, which is this entry's real
-sting rather than the depth.** A 400-frame recursion inside a coroutine,
+| process stack | main depth | coroutine depth |
+| --- | --- | --- |
+| 8176 KB (this machine's default) | 964 | 119 |
+| 4096 KB | 481 | 119 |
+| 2048 KB | 239 | 119 |
+| 1024 KB | **118** | 119 |
+
+The main stack's depth is **perfectly linear** in the limit, and the
+coroutine's is **invariant** under it — its stack is allocated independently
+rather than carved from the process's. At a 1 MB process stack the main program
+reaches 118 and a coroutine 119, so **the per-frame cost is the same wherever
+the recursion runs**: about 8.5 KB of C stack per interpreted guest frame. The
+8× is nothing but 8176 KB against a coroutine's ≈1 MB, which is a **chosen
+constant** in the runtime and not a fault. Raising it is bounded by Windows
+committing each stack where POSIX leaves it lazy, so it is a trade rather than
+an oversight.
+
+⚠️ **The consumer-side conclusion survives the correction intact**, which is
+why the numbers are still here: a recursive descent that is safe in a program
+today has **eight times less room** the moment the same code is moved inside a
+`Coroutine`, and that move is exactly what level 1 asks for. `prism`'s mesher
+is a deep call tree. What changed is the explanation, not the constraint —
+`threads.a24` must not recurse per thread, and a consumer whose thread body is
+a deep tree needs the 119.
+
+⚠️ **AND THE ALREADY-PRINTED OUTPUT IS LOST, WHICH IS THIS ENTRY'S REAL STING
+AND THE ONE GENUINELY NEW FINDING.** The depth above turned out to be a
+constant; this does not. The core had the main-stack signal death on record and
+had not connected it to the buffer, and it makes **every** signal death in the
+tree walker look like a program that never started. A 400-frame recursion inside a coroutine,
 interpreted, after a `WriteLn` that had already completed:
 
 ```console
