@@ -1158,12 +1158,26 @@ with all fourteen units green under `ALGOL24_PROCESSOR=algvm ./test.sh`.
 ⚠️ **AND THE DEFECT IS STILL OPEN, WHICH ONE SWEEP SHOWS.** The question worth
 asking of any green that arrives with a fix is whether it is a property or a
 coincidence, and here the instrument was to hand: `ALG_COLLECT_EVERY` is the
-machine's own interval, so sweep it. The shipped file fails **10 of 10** at
-every interval from 400 to 40000 and passes below 300 and above 50000; 0.7.3's
-default sits in the upper safe region. ⚠️ **A default moved clear of a fault is
-not a fault closed**, and `threads`' green under the VM is the same kind of luck
-as v0.4.0's 33 of 33 was under 0.7.0 — which this file had already written down
-as luck, about the same unit, eight hours earlier.
+machine's own interval, so sweep it. There are intervals at which the shipped
+file fails every run, 3 to 11 of its 34 tests red, with neighbouring intervals
+clean — and 0.7.3's default is a clean one. ⚠️ **A default moved clear of a
+fault is not a fault closed**, and `threads`' green under the VM is the same
+kind of luck as v0.4.0's 33 of 33 was under 0.7.0 — which this file had already
+written down as luck, about the same unit, eight hours earlier.
+
+⚠️ **THE SWEEP'S OWN NUMBERS DID NOT SURVIVE THE DAY, AND THAT IS ITS SECOND
+LESSON.** This section first said "400 to 40000", off six to ten runs a point.
+Re-measured at fifteen to twenty, on the same machine and file, 300 failed 20 of
+20 where it had been clean and 400 passed where it had failed every run; three
+back-to-back sweeps then agreed with each other, so a point is deterministic in
+a sitting and not between sittings. The core's machine disagrees about different
+points again, and reported so independently. ⚠️ **An existence claim survived
+re-measurement and a numeric one did not** — so the band's edges are not a
+finding, they are a snapshot, and what to quote instead is the perturbation: the
+shipped file 0 of 30 at the default against 30 of 30 with one top-level `var`
+added. The inversion is the argument that outlives all of it: interval 1 fails
+15 of 15 and interval 0 passes 15 of 15, so the fault is in **what** is marked
+rather than **when**, and the interval was never the subject.
 
 **What is left is the marking fault.** One added top-level declaration still
 fails 100 of 100 at the default, while the identical file is 0 of 100

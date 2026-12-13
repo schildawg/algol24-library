@@ -1196,25 +1196,34 @@ closing the defect.
 
 ⚠️ **THE GREEN IS A COLLECTION INTERVAL THAT LANDS WELL, AND SWEEPING THE
 INTERVAL IS WHAT SHOWS IT.** `algvm` is itself a compiled Algol-24 program, so
-it runs a collector under the program it interprets, and `ALG_COLLECT_EVERY`
-is that collector's interval. The shipped file passes at the default and fails
-**10 of 10** anywhere in a band the default happens to sit outside:
+it runs a collector under the program it interprets, and `ALG_COLLECT_EVERY` is
+that collector's interval. There are intervals at which the shipped file fails
+**every run**, 3 to 11 of its 34 tests red, while neighbouring intervals pass
+every run — and 0.7.3's default is one that passes. So a release that moves a
+default clear of a fault has not closed the fault, and `threads`' green under
+the VM is the same kind of luck as v0.4.0's 33 of 33 was under 0.7.0.
+⚠️ **Do not read `./test.sh` green under `algvm` as the third processor
+earned.**
 
-```console
-$ ALG_COLLECT_EVERY=400 algvm --test threads.a24     # 10 of 10 runs FAILED
-$ ALG_COLLECT_EVERY=40000 algvm --test threads.a24   # 10 of 10 runs FAILED
-$ algvm --test threads.a24                           # 0 of 100 failed (default)
-```
+⚠️ **AND DO NOT WRITE DOWN WHICH INTERVALS THOSE ARE — this file printed a range
+for an hour and the range was false.** A point's verdict is deterministic within
+a sitting and not stable between sittings on this one machine: interval 300 went
+from clean to failing 20 of 20, and 400 the other way, between two sweeps of the
+same file an hour apart, after which three back-to-back sweeps agreed with each
+other. The core's machine disagrees about different points again. ⚠️ **The
+finding is that a failing interval exists, not where it is** — the same
+shelf-life rule this file already carries for what a formula ships, and the
+reason the figures to quote are the two below instead.
 
-So a release that moves a default clear of a fault has not closed the fault,
-and `threads`' green under the VM is the same kind of luck as v0.4.0's 33 of 33
-was under 0.7.0. ⚠️ **Do not read `./test.sh` green under `algvm` as the third
-processor earned.**
+The two figures that are robust, re-measured in one sitting after the edges
+moved: the shipped file **0 of 30** at the default, and the same file plus one
+top-level `var` **30 of 30** at it.
 
 Three things about it changed shape in 0.7.3 and the old notes are wrong:
 ⚠️ **"collecting MORE often makes it pass" is now FALSE** — `ALG_COLLECT_EVERY=1`
-collects at every safe point and a perturbed file fails there, passing only at
-`0`, where the collector never runs. ⚠️ **`--algol-loop` no longer
+collects at every safe point and a perturbed file fails there 15 of 15, passing
+15 of 15 only at `0`, where the collector never runs. So the fault is in **what**
+is marked rather than **when**, which is what makes the interval a distraction. ⚠️ **`--algol-loop` no longer
 discriminates** — both of the machine's dispatch loops now fail identically,
 where the C loop's missing safe point was the whole of the 0.7.3 diagnosis.
 And ⚠️ **the failure has stopped moving**, so `ALG_COLLECT_EVERY=1` plus one

@@ -55,25 +55,42 @@ machine's own safe points answer to `ALG_COLLECT_EVERY`.
 #### What 0.7.3 changed, measured as a window rather than as a pass
 
 ⚠️ **THE SHIPPED FILE'S GREEN IS AN INTERVAL THAT LANDS WELL, NOT A PROPERTY OF
-THE UNIT**, and sweeping the machine's own interval is what shows it. Six to ten
-runs a point, `threads.a24` exactly as library v0.4.1 ships it:
+THE UNIT**, and sweeping the machine's own interval is what shows it. There are
+intervals at which `threads.a24` **exactly as library v0.4.1 ships it** fails
+every run — between 3 and 11 of its 34 tests red — while neighbouring intervals
+pass every run, and 0.7.3's default is one of the ones that pass. ⚠️ **A release
+that moves the default clear of a fault has not closed the fault**, and the
+figure that reads as a fix — 0 of 100 runs at the default — is the same kind of
+luck as v0.4.0's 33 of 33 under 0.7.0.
 
-| `ALG_COLLECT_EVERY` | 0 | 1 | 50–300 | **400–40000** | 50000+ | default |
-| --- | --- | --- | --- | --- | --- | --- |
-| the shipped file | ok | ok | ok | **every run fails** | ok | ok |
-| the same file, plus one top-level `var` | ok | **fails** | **fails** | **fails** | **fails** | **fails** |
+⚠️ **NO NUMBER FROM THAT SWEEP BELONGS IN THIS FILE, AND AN EARLIER VERSION OF
+THIS ENTRY PRINTED A RANGE.** It read "400–40000", measured at six to ten runs a
+point. Re-measured at fifteen to twenty runs, on the same machine and the same
+file: interval 300 failed **20 of 20** where the first sweep had it clean, and
+400 passed **0 of 20** where the first sweep had it failing every run. Three
+back-to-back sweeps then agreed with each other — 300 red 15 of 15, 400 green
+0 of 15, three times over — so a point's verdict is **deterministic within a
+sitting and not stable between sittings**. The core's machine disagrees about
+different points again, which it reported independently. ⚠️ **So the finding is
+that a failing interval EXISTS, not where it is**; an edge is a snapshot of one
+machine in one hour, and quoting one would be the same shelf-life mistake
+`CLAUDE.md` already warns about for what a formula ships.
 
-So the shipped file fails 10 of 10 at any interval in that band, and 0.7.3's
-default sits outside it. ⚠️ **A release that moves the default clear of a fault
-has not closed the fault**, and the figure that reads as a fix — 0 of 100 runs
-at the default — is the same kind of luck as v0.4.0's 33 of 33 under 0.7.0.
+**What is robust, re-measured in a single sitting after the edges moved:** the
+shipped file **0 of 30** at the default, the same file plus one top-level `var`
+**30 of 30** at the default, and that perturbed file **15 of 15** at interval 1
+against **0 of 15** at interval 0.
 
 ⚠️ **AND "COLLECTING MORE OFTEN MAKES IT PASS" IS NOW FALSE, which inverts the
-clue both projects leaned on.** `ALG_COLLECT_EVERY=1` collects at every safe
-point there is, and a perturbed file fails there too — it passes only at `0`,
-where the collector never runs at all. If marking were right, collecting at
-every opportunity would be the safest setting available rather than a failing
-one.
+clue both projects leaned on and is the sharpest thing either has.**
+`ALG_COLLECT_EVERY=1` collects at every safe point there is, and a perturbed
+file fails there too — 15 of 15 — where it passes 15 of 15 at `0`, the collector
+never running at all. If marking were right, collecting at every opportunity
+would be the safest setting available rather than a failing one. So the fault is
+in **what** is marked and not **when**: a reachability bug that some particular
+collection moment exposes. ⚠️ **Which makes the interval a distraction rather
+than the subject** — the core has taken this as its next instrument, and it is
+the reason the missing numbers above cost nothing.
 
 #### The trigger is still any added TOP-LEVEL declaration
 
