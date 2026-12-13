@@ -603,7 +603,11 @@ Learned here, by use:
   test blocks — which is why **that unit's suite cannot be compiled** while
   every other unit's can. Declare a class at the top level unless it is in a
   test that will never be compiled, and do not read "the unit compiles" as "its
-  tests compile". Measured 2026-12-13 on 0.7.1.
+  tests compile". Measured 2026-12-13 on 0.7.1. ⚠️ **CLOSED in 0.7.2 the same
+  day** — `threads`' suite now compiles and answers `All 34 tests passed` — so
+  a class in a body is legal everywhere again. The distinction between
+  compiling a unit's suite and compiling a consumer of it is the part worth
+  keeping.
 - ⚠️ **TWO QUESTIONS ABOUT ONE INSTANT MUST SHARE ONE `clock ()` READING.**
   `threads` shipped a scheduler whose "is anything due?" and "is anything
   sleeping?" each read the clock for themselves, which made them disagree about
@@ -1102,10 +1106,12 @@ in units and in `REFERENCE.md` examples. 0.3.1 is where `Fields`, `TypeOf`,
 **not** use `New`, so L-6 never applied to it, and claiming 0.3.2 on its
 account would be wrong.
 
-⚠️ **0.7.1 is what to recommend to anyone using `threads`**, for reasons
-outside the unit: it is where L-9 and L-10 close and where a coroutine gets a
-full stack (H-4). The floor stays **0.7.0**, which is where coroutines exist at
-all. Advice, not a floor — the same shape as the next paragraph.
+⚠️ **0.7.2 is what to recommend to anyone using `threads`**, for reasons
+outside the unit: 0.7.1 is where L-9 and L-10 close and where a coroutine gets
+a full stack (H-4), and 0.7.2 is where L-12 closes, so a consumer may declare a
+class inside a body and still compile. The floor stays **0.7.0**, which is
+where coroutines exist at all. Advice, not a floor — the same shape as the next
+paragraph.
 
 ⚠️ **0.3.2 is still what to recommend to anyone using `reflect`**, for a
 reason outside the unit: before it, the extension-versus-member warning went
@@ -1113,8 +1119,8 @@ to **stdout** (L-4), so a consumer whose class had a clashing member name got
 a line added to their own program's output. Advice, not a floor.
 
 The twelve units other than `reflect` are verified working on **0.2.4**,
-**0.3.0**, **0.3.1**, **0.3.2**, **0.4.1**, **0.6.0**, **0.6.1**, **0.7.0**
-and **0.7.1**, which is current — 0.3.0 unified
+**0.3.0**, **0.3.1**, **0.3.2**, **0.4.1**, **0.6.0**, **0.6.1**, **0.7.0**,
+**0.7.1** and **0.7.2**, which is current — 0.3.0 unified
 Char and String equality and broke nothing here, because this library had
 worked around the seam at 44 sites rather than being bitten by it a fifth time;
 0.3.1 added reflection; 0.3.2 closed **L-4, L-5 and L-6**, emptying
@@ -1162,27 +1168,41 @@ it and that is the part to design against. An overflow is still **fatal and
 uncatchable**, so `reflect`'s cycle guard stays load-bearing.
 
 ⚠️ **`threads` IS STILL NOT CLAIMED ON THREE PROCESSORS, AND THE REASON
-CHANGED UNDER IT.** L-10 closing did not settle this; `DEFECTS.md` **L-11** did
-the opposite. The shipped file passes 33 of 33 on `algvm` — and adding a
-private function that is **never called** makes an unrelated test fail. So that
-green is a fact about one file rather than a property of the unit, and the four
-tests that have failed across such perturbations move with the code's layout.
-⚠️ **Do not read a green `algvm` run of `threads` as evidence** until L-11
-closes, and do not reshape the unit to keep one: the control that settles it is
-giving the two predicates a parameter their bodies **ignore**, which leaves
-behavior identical to the passing file and still fails.
+CHANGED TWICE UNDER IT IN ONE DAY.** L-10 closing did not settle it;
+`DEFECTS.md` **L-11** did the opposite, and L-11's own account was rewritten
+within hours. ⚠️ **It is the VM's OWN COLLECTOR mis-marking** — `algvm` is
+itself a compiled Algol-24 program, so it has a collector running under the
+program it interprets — and **not** layout sensitivity, which was the symptom
+this file first recorded. The core diagnosed it; the two measurements that
+settle it were re-run here, on this library's own file:
 
-⚠️ **AND THE COMPILED CLAIM FOR `threads` IS NARROWER THAN THIS FILE SAID.**
-It read "green on the interpreter (33 of 33) and on the compiled back end",
-which is wrong about the second: `DEFECTS.md` **L-12** — the core's DEF-41 —
-means a class declared inside a body is `Undefined variable` under the C back
-end, and this unit declares six of them inside test blocks, so **its suite
-cannot be compiled at all**. What is true, and measured 2026-12-13, is that a
-consumer program — a `Thread` subclass at the top level, `Sleep`,
-`RunThreads`, `WaitFor`, `CriticalSection` and `Gate` — gives identical output
-interpreted, compiled and on the VM. ⚠️ **Compiling a unit's SUITE and
-compiling a CONSUMER of it are different claims**, and only the second was ever
-run here.
+```console
+$ algvm --test threads.a24                        # 0 of 10 runs passed
+$ ALG_COLLECT_EVERY=0 algvm --test threads.a24    # 10 of 10 passed
+```
+
+⚠️ **`--collect 0` is the GUEST interval and proves nothing** — it passes 0 of
+10 — and ⚠️ **collecting MORE often makes it pass**, green at 1000 and at 0,
+red at 10000 and at the default. Any added **top-level** declaration moves it,
+a plain `var` included, public or private; a local does not. ⚠️ **Do not try to
+reduce it: it MOVES UNDER OBSERVATION**, a single `printf` in the runtime's
+release path relocating the failure the way these perturbations do, because the
+allocation schedule *is* the trigger. And do not reshape the unit for it — the
+shipped v0.4.0 file's 33 of 33 was a schedule that landed well, not a property
+of the unit.
+
+⚠️ **THE COMPILED CLAIM FOR `threads` GOT WIDER, WHICH IS RARE.** For a few
+hours this file was going to have to say the opposite: `DEFECTS.md` **L-12**,
+the core's DEF-41, made a class declared inside a body `Undefined variable`
+under the C back end, and this unit declares six of them inside test blocks, so
+its suite could not be compiled at all. ⚠️ **L-12 is CLOSED in 0.7.2**, and the
+verification was to compile the very thing that could not be — `All 34 tests
+passed` from a compiled binary of the suite, with no warnings. So `threads` is
+green on the interpreter **and** compiled, suite included.
+⚠️ **Compiling a unit's SUITE and compiling a CONSUMER of it are still
+different claims**, and until 0.7.2 only the second had ever been run here — a
+consumer with its `Thread` subclass at the top level agrees on all three
+processors, which is what the claim rested on while L-12 was open.
 
 `strings` notes: it is the second unit after `testing` with no `*ffi.c`, and
 `reflect` is now the third — the three that are portable as written, with

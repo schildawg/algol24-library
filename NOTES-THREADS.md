@@ -4,10 +4,11 @@
 day. `threads.a24` exists with the whole of §3's surface, 34 tests, six
 `REFERENCE.md` entries and one foreign function. §5a carries the 0.7.0
 readiness check that preceded it, §5b what the building found and **§5c what
-0.7.1 found a few hours after the release** — which is a real liveness bug of
-this unit's own, now fixed, and `DEFECTS.md` **L-11** and **L-12** in the
-language. L-10, which §5b and this header blamed for the VM gap, is **closed**;
-the gap is not. Written 2026-12-12 out of a consensus
+0.7.1 and 0.7.2 found in the hours after the release** — which is a real
+liveness bug of this unit's own, now fixed, and `DEFECTS.md` **L-11** and
+**L-12** in the language. L-10, which §5b and this header blamed for the VM
+gap, is **closed**; **L-12 is closed too**, so the suite compiles; and the VM
+gap outlived both, being the machine's own collector. Written 2026-12-12 out of a consensus
 reached with the core session the same day, against its `PLAN-THREADS.md` and `PROPOSAL-THREADS.md`
 in the compiler project.
 
@@ -1107,6 +1108,34 @@ prints identically interpreted, compiled and on the VM.
 ⚠️ **Compiling a unit's suite and compiling a consumer of it are different
 claims.** Every other unit here can do both, which is why the distinction had
 never needed making.
+
+### Both of those moved again within hours, and in opposite directions
+
+**0.7.2 closed L-12**, so the paragraph above is already history: the suite
+compiles, and the verification was to compile the one thing that could not be.
+`All 34 tests passed` out of a compiled binary of this unit's own tests, no
+warnings. ⚠️ **The claim got WIDER rather than narrower**, which has not
+happened before in this repository — `threads` is green on the interpreter and
+compiled, suite included.
+
+**And L-11 turned out not to be what this section first said.** It is the
+**machine's own collector** mis-marking — `algvm` being itself a compiled
+Algol-24 program, with a collector running underneath the program it
+interprets — rather than the layout sensitivity the symptom looked like. The
+core diagnosed it; what was re-measured here is that `ALG_COLLECT_EVERY=0`
+passes 10 of 10 where the plain run passes 0 of 10, that `ALG_POISON=1` also
+passes, that `--collect 0` does **not** (it is the guest interval, and it is
+the trap the core nearly reported from), and that collecting *more* often
+passes. `DEFECTS.md` **L-11** carries it, including why reducing it is a waste
+of effort: it moves under observation.
+
+⚠️ **AND THIS SECTION'S OWN LESSON CAME BACK ON ITS OWN TABLE.** §5c argued
+that a liveness property needs repetition rather than one run — and the first
+version of the L-11 table had **one run per row**, which cannot tell a
+deterministic fault from a 4% one. Re-measured at forty runs a row, every
+top-level shape fails 40 of 40 and both clean rows are 0 of 40, so the rows
+were right; but they were not evidence when they were written. ⚠️ **A table of
+single runs is a table of anecdotes**, whichever direction each row points.
 
 ---
 

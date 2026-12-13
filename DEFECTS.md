@@ -14,124 +14,108 @@ Three kinds of thing, and the distinction matters:
 
 ## Defects
 
-### L-11 — adding dead code to a unit changes what the VM does with a coroutine `Close`
+### L-11 — the VM's own collector mis-marks, and any added top-level declaration moves it
 
-**Status:** open, found 2026-12-13 on **0.7.1** while fixing a liveness bug in
-`threads.a24`. `algvm` is the lone outlier — the interpreter and the C back end
-agree and are correct, and agree with each other on every perturbation below.
+**Status:** open, found here 2026-12-13 on **0.7.1** while fixing a liveness bug
+in `threads.a24`; **diagnosed by the core the same day** and still open on
+**0.7.2**. `algvm` is the lone outlier — the interpreter and the C back end
+agree, are correct, and agree with each other on every perturbation below.
+**Pre-existing**: the core built the machine from the v0.7.1 tag and it behaves
+identically, so 0.7.2's own collector change did not introduce it.
 
-⚠️ **THIS IS WHAT L-10's GREEN RUN WAS HIDING.** `threads.a24` exactly as
-library v0.4.0 ships it — the file `algol24-vm` 0.7.1 bundles — passes 33 of 33
-under `algvm --test`, 20 runs out of 20. Add a private function that is
-**never called** and an unrelated test fails. So that green is a fact about one
-file rather than a property of the unit, and `threads` is not green on the VM
-in any sense worth writing down.
+⚠️ **THIS ENTRY WAS FIRST WRITTEN UP AS LAYOUT SENSITIVITY AROUND A COROUTINE
+`Close`, AND THAT WAS THE SYMPTOM RATHER THAN THE CAUSE.** It is the
+**machine's own garbage collector**. `algvm` is itself a compiled Algol-24
+program, so it has a collector of its own running underneath the program it is
+interpreting, and a marking fault there is what the failures are.
 
-**Measured.** Three perturbations of the shipped file, each of which cannot
-change what the program does:
+**The cause, from the core**, which has the machine's source and which this
+library does not read: marking is wrong, and the damage needs a released block
+to be **reused** before it shows. Both halves are visible from outside, and
+both were re-measured here on this library's own file:
 
-| added to the shipped `threads.a24` | `algvm --test` |
+```console
+$ algvm --test threads.a24                            # 0 of 10 runs passed
+$ ALG_COLLECT_EVERY=0 algvm --test threads.a24        # 10 of 10 passed
+$ ALG_POISON=1 algvm --test threads.a24               # 10 of 10 passed
+```
+
+The first says the collector is in it. The second says marking rather than
+anything else: poisoning withholds a released body instead of handing it back,
+so a fault that needs two owners sharing one block cannot appear.
+
+⚠️ **`--collect 0` DOES NOT RULE THE COLLECTOR OUT, and the core nearly
+reported it innocent on that flag.** That is the **guest** machine's interval —
+the collector of the program being run — while the machine's own safe points
+answer to `ALG_COLLECT_EVERY`. Measured here: `--collect 0` passes **0 of 10**
+where `ALG_COLLECT_EVERY=0` passes 10 of 10.
+
+⚠️ **Collecting MORE often makes it pass, which is the sharpest clue there
+is.** Measured here: green at `ALG_COLLECT_EVERY=1000` and at `0`, red at
+`10000` and at the default. A fault that goes away when the collector runs
+oftener is not a pressure problem.
+
+**The trigger is any added TOP-LEVEL declaration** — not `private`, not
+functions. Forty runs of each shape, against `threads.a24` exactly as library
+v0.4.0 ships it, under `algvm --test`:
+
+| the shipped file, plus | failed |
 | --- | --- |
-| an unused `private function Unused () : Boolean;` | **1 of 33 failed** — `Expected 'child parent ' but got 'child '` |
-| an unused local `var Spare := 0;` in an existing function | All 33 passed |
-| an unused `private function Spare (Now : Double) : Boolean;` | **1 of 33 failed** — `A coroutine cannot yield while closing.` |
+| nothing | **0 of 40** |
+| an unused **local** `var` inside an existing function | **0 of 40** |
+| an unused `private function Unused () : Boolean;` | **40 of 40** |
+| an unused `private function Spare (Now : Double) : Boolean;` | **40 of 40** |
+| an unused `private Dead : Integer := 0;` | **40 of 40** |
+| an unused public `var Dead : Integer := 0;` | **40 of 40** |
 
-⚠️ **The failing test MOVES, which is the clue.** Across the perturbations and
-the real fix, four different tests have failed —
-`WaitFor Inside A Thread Gives Way Rather Than Turning The Carrier`,
-`Enter Is Refused Where Nothing Could Release The Section`,
-`TryEnter Answers False Rather Than Waiting` and
-`A Section Held Across A Yield` — with two symptoms: a give-way that does not
-come back (`'child '` where `'child parent '` was expected) and
-`A coroutine cannot yield while closing.` A unit whose behavior depends on how
-many subprograms precede the one being run is reporting a layout fault, not a
-logic one.
+Adding a top-level declaration shifts the machine's own allocation and
+instruction counts, so its safe points land at different moments and the
+marking fault surfaces or hides. A local shifts nothing at the top level, which
+is why that row is clean.
 
-**What is NOT the cause**, each ruled out by measurement rather than argument:
+⚠️ **THE FAILING TEST MOVES, and that is now explained rather than merely
+recorded.** Five different tests have failed across these shapes, with two
+symptoms — a give-way that does not come back (`'child '` where
+`'child parent '` was expected) and `A coroutine cannot yield while closing.`
+The core's trace shows `Pending ()` walking `Runnable` and `OP_MORE` answering
+false at once: **a List reading empty**, which is what a wrongly swept
+collection looks like from inside. So the test that fails is whichever one next
+depends on a collection that landed badly.
 
-- **Not this library's fix.** The sharpest control: give `StepOnce` and
-  `Sleeping` the new parameter and have their bodies **ignore it** and read
-  `clock ()` as the shipped version does. The unit then behaves exactly as the
-  file that passes 20 of 20 — and the VM fails, in a fourth test again. Only
-  the signature changed.
-- **Not the new test.** It fails with the test removed, and the test itself
-  passes on the VM, `T.Finished ()` included.
-- **Not coroutines plus `Close` by themselves.** Four library-free
-  reductions — a coroutine suspended at a `Yield` inside a parameterised call
-  with two `Yield`s in it, the same with no parameter, a faithful model of the
-  failing test complete with class, globals and `try`/`finally` around
-  `Resume` and `Close`, and a nested coroutine body with a dead top-level
-  function added — **agree on both processors**. Reducing it further needs the
-  machine's source, which this repository does not read.
+⚠️ **DO NOT SPEND MORE TIME REDUCING IT, and the reason is unusual enough to
+write down: IT MOVES UNDER OBSERVATION.** The core put a single `printf` in the
+runtime's release path and the failing test changed to a different one — the
+same way these perturbations do. Cutting anything out of `threads.a24` changes
+the allocation schedule, and **the schedule is the trigger**, so every
+reduction destroys the thing it is trying to isolate. That is also why four
+library-free shapes here, and four more of the core's, stay clean. The next
+instrument has to be one that does not perturb, which is the machine's source,
+which is the core's.
 
-⚠️ **The reproduction is a five-line edit to a file the core already ships**,
-which is why no smaller one is offered: take `threads.a24` out of
-`algol24-vm` 0.7.1's own `libexec/lib`, add
+**Already ruled out by the core, so this library need not re-test them:** the
+guest collector; global slot width (the file is far under 256 and every access
+goes through the narrow/long chooser); a mismatch between a unit's roots array
+and the count passed to `alg_roots`, checked across every unit; and a coroutine
+held in a list or an instance field across forced collections.
 
-```algol24
-private function Spare (Now : Double) : Boolean;
-begin
-    Exit Now > 0.0;
-end
-```
+⚠️ **One of the core's measurements does NOT reproduce here**, and it is
+recorded rather than reconciled: it reported one of these shapes failing 1 of
+40, which would have meant this library's own liveness flake was mixed into the
+table. Measured here at forty runs a shape, every top-level shape is **40 of
+40** and both clean shapes are **0 of 40**, so on this machine the two failure
+modes do not overlap. The warning behind the remark is still right — a
+one-run-per-row table cannot tell a deterministic fault from a 4% one, and the
+first version of this table was exactly that.
 
-above `Pending`, and run `algvm --test threads.a24`.
-
-**What it costs this library.** `threads` is green on the interpreter and
-correct compiled, and a consumer program using it agrees on all three
-processors — but the suite cannot be trusted on the VM, so
-`ALGOL24_PROCESSOR=algvm ./test.sh` reports `threads` red at v0.4.1 and the
-unit is **not claimed on three processors**. Nothing in the unit was reshaped to
-suit this, and nothing should be.
-
-### L-12 — a class declared inside a body is `Undefined variable` under the C back end
-
-**Status:** open, the **core's DEF-41**, filed by them 2026-12-13 with a
-reproduction; measured here the same day on **0.7.1**. The C back end is the
-lone outlier — the interpreter and the VM both run it correctly.
-
-⚠️ **It is not refused by name, which is what makes it a defect rather than a
-documented limit.** The compile warns and goes on to emit a program that fails
-at its first use of the class.
-
-**Measured**, all three processors, on a class declared inside a procedure:
-
-```console
-$ algc prog.a24
-value 42
-
-$ algvm prog.a24
-value 42
-
-$ algc --compile --out=out prog.a24
-[WARN] prog.a24:27: Undefined variable 'Derived'.
-
-$ ./prog
-Uncaught: Undefined variable 'Derived'.
-$ echo $?
-70
-```
-
-**What it costs this library.** `threads.a24` declares six classes inside test
-bodies — `Trouble`, `Worker`, `Counter`, `Quiet`, `Poller` and `Selfish` — so
-its **suite cannot be compiled**, one warning per class:
-
-```console
-$ algc --compile --test --out=out threads.a24
-[WARN] threads.a24:1147: Undefined variable 'Trouble'.
-[WARN] threads.a24:1293: Undefined variable 'Worker'.
-[WARN] threads.a24:1334: Undefined variable 'Counter'.
-[WARN] threads.a24:1426: Undefined variable 'Quiet'.
-[WARN] threads.a24:1475: Undefined variable 'Poller'.
-[WARN] threads.a24:1574: Undefined variable 'Selfish'.
-```
-
-⚠️ **This is the only unit it touches**, checked across all fourteen: every
-other class in the library is declared at the top level, and `REFERENCE.md`
-holds **no** class-in-a-body in any of its 127 examples. So what the back end
-cannot run is this unit's **tests**, not its surface — a consumer program
-declaring its `Thread` subclass at the top level compiles and runs correctly,
-which is what the compiled claim for `threads` now rests on.
+**What it costs this library.** `threads` is green on the interpreter (34 of
+34), green **compiled** including its whole suite since L-12 closed, and its
+six `REFERENCE.md` examples are correct on all three — but v0.4.1's file fails
+**40 of 40** under `algvm`, this unit being the first program here with enough
+allocation to meet the fault. So the unit is **not claimed on three
+processors**, `ALGOL24_PROCESSOR=algvm ./test.sh` reports `threads` red, and
+⚠️ **nothing in the unit was reshaped to suit it — not to earn a green run and
+not to keep one.** The shipped v0.4.0 file's 33 of 33 was the allocation
+schedule landing well, not a property of the unit.
 
 ### L-7 — a declared return type launders an untyped value past the check that refuses it
 
@@ -288,6 +272,77 @@ following lines to the wrong routine. It reported `graph.a24:1660` against
 counts were right; the enclosing-subprogram names were not.
 
 ## Closed
+
+### L-12 — a class declared inside a body is `Undefined variable` under the C back end
+
+**Status:** **CLOSED in 0.7.2**, verified here 2026-12-13, hours after it was
+opened. The **core's DEF-41**, filed by them with a reproduction and measured
+here the same day on **0.7.1**, where the C back end was the lone outlier.
+
+⚠️ **Verified by compiling the thing that could not be compiled** — this
+library's own `threads` suite, the six classes in test blocks being the reason
+this entry existed:
+
+```console
+$ algc --compile --test --out=out threads.a24
+$ cc -std=c11 -O2 -DALG_FFI -o suite out/*.c -lffi -lm
+$ ./suite
+[INFO] All 34 tests passed.
+```
+
+No warnings, where 0.7.1 gave one per class. ⚠️ **The core measured 29 of 33 on
+the same code and that was its own link line**, not this library's: the four
+failures were `Foreign calls are not available in this build`, which is a link
+without `-DALG_FFI` — the shape its own CLAUDE.md warns about. Worth knowing
+before reading a partial pass as a remaining fault.
+
+**So a claim of this library's got wider rather than narrower**, which is rare
+enough to note: `threads` is now green on the compiled back end **suite
+included**, and it is the first unit here for which that distinction ever had
+to be drawn.
+
+⚠️ **It is not refused by name, which is what makes it a defect rather than a
+documented limit.** The compile warns and goes on to emit a program that fails
+at its first use of the class.
+
+**Measured**, all three processors, on a class declared inside a procedure:
+
+```console
+$ algc prog.a24
+value 42
+
+$ algvm prog.a24
+value 42
+
+$ algc --compile --out=out prog.a24
+[WARN] prog.a24:27: Undefined variable 'Derived'.
+
+$ ./prog
+Uncaught: Undefined variable 'Derived'.
+$ echo $?
+70
+```
+
+**What it costs this library.** `threads.a24` declares six classes inside test
+bodies — `Trouble`, `Worker`, `Counter`, `Quiet`, `Poller` and `Selfish` — so
+its **suite cannot be compiled**, one warning per class:
+
+```console
+$ algc --compile --test --out=out threads.a24
+[WARN] threads.a24:1147: Undefined variable 'Trouble'.
+[WARN] threads.a24:1293: Undefined variable 'Worker'.
+[WARN] threads.a24:1334: Undefined variable 'Counter'.
+[WARN] threads.a24:1426: Undefined variable 'Quiet'.
+[WARN] threads.a24:1475: Undefined variable 'Poller'.
+[WARN] threads.a24:1574: Undefined variable 'Selfish'.
+```
+
+⚠️ **This is the only unit it touches**, checked across all fourteen: every
+other class in the library is declared at the top level, and `REFERENCE.md`
+holds **no** class-in-a-body in any of its 127 examples. So what the back end
+cannot run is this unit's **tests**, not its surface — a consumer program
+declaring its `Thread` subclass at the top level compiles and runs correctly,
+which is what the compiled claim for `threads` now rests on.
 
 ### L-10 — the VM does not restore the captured-cell array when a `try` unwinds into another frame
 
