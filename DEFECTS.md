@@ -14,238 +14,124 @@ Three kinds of thing, and the distinction matters:
 
 ## Defects
 
-### L-10 — the VM does not restore the captured-cell array when a `try` unwinds into another frame
+### L-11 — adding dead code to a unit changes what the VM does with a coroutine `Close`
 
-**Status:** open, found 2026-12-13 on **0.7.0** while building `threads.a24`;
-**diagnosed by the core the same day**, and the diagnosis is what moved this
-entry. `algvm` is the lone outlier — the interpreter and the C back end agree
-and are correct.
+**Status:** open, found 2026-12-13 on **0.7.1** while fixing a liveness bug in
+`threads.a24`. `algvm` is the lone outlier — the interpreter and the C back end
+agree and are correct, and agree with each other on every perturbation below.
 
-⚠️ **THIS ENTRY WAS FIRST WRITTEN UP AS A COROUTINE FAULT AND IT IS NOT ONE.**
-It has nothing to do with coroutines, `finally`, `Close`, threads or this
-library: it is a **plain `try`**, it is **pre-existing**, and it would have been
-there in 0.6.1 for any program of the shape below. What is true is that
-`threads.a24` is the first program in this repository to stand in front of it.
+⚠️ **THIS IS WHAT L-10's GREEN RUN WAS HIDING.** `threads.a24` exactly as
+library v0.4.0 ships it — the file `algol24-vm` 0.7.1 bundles — passes 33 of 33
+under `algvm --test`, 20 runs out of 20. Add a private function that is
+**never called** and an unrelated test fails. So that green is a fact about one
+file rather than a property of the unit, and `threads` is not green on the VM
+in any sense worth writing down.
 
-**The cause, from the core**, which has the machine's source and which this
-library does not read: the VM's `Unwind` restores the frame depth, base, stack
-pointer, running subprogram, code, constants and instruction pointer from the
-try record, and does **not** restore `Cells` — the current frame's array of
-captured cells. `DoReturn` restores it; `Unwind` never did. So a raise that
-unwinds into a frame **other than the one it was raised in** leaves `Cells`
-pointing at the raising frame's. Where the handler's frame captures and the
-raising frame does not, `Cells` is the empty list, and reading a capture
-indexes it.
+**Measured.** Three perturbations of the shipped file, each of which cannot
+change what the program does:
 
-**The reduction, the core's, verified here on both processors before being
-written down:**
+| added to the shipped `threads.a24` | `algvm --test` |
+| --- | --- |
+| an unused `private function Unused () : Boolean;` | **1 of 33 failed** — `Expected 'child parent ' but got 'child '` |
+| an unused local `var Spare := 0;` in an existing function | All 33 passed |
+| an unused `private function Spare (Now : Double) : Boolean;` | **1 of 33 failed** — `A coroutine cannot yield while closing.` |
+
+⚠️ **The failing test MOVES, which is the clue.** Across the perturbations and
+the real fix, four different tests have failed —
+`WaitFor Inside A Thread Gives Way Rather Than Turning The Carrier`,
+`Enter Is Refused Where Nothing Could Release The Section`,
+`TryEnter Answers False Rather Than Waiting` and
+`A Section Held Across A Yield` — with two symptoms: a give-way that does not
+come back (`'child '` where `'child parent '` was expected) and
+`A coroutine cannot yield while closing.` A unit whose behavior depends on how
+many subprograms precede the one being run is reporting a layout fault, not a
+logic one.
+
+**What is NOT the cause**, each ruled out by measurement rather than argument:
+
+- **Not this library's fix.** The sharpest control: give `StepOnce` and
+  `Sleeping` the new parameter and have their bodies **ignore it** and read
+  `clock ()` as the shipped version does. The unit then behaves exactly as the
+  file that passes 20 of 20 — and the VM fails, in a fourth test again. Only
+  the signature changed.
+- **Not the new test.** It fails with the test removed, and the test itself
+  passes on the VM, `T.Finished ()` included.
+- **Not coroutines plus `Close` by themselves.** Four library-free
+  reductions — a coroutine suspended at a `Yield` inside a parameterised call
+  with two `Yield`s in it, the same with no parameter, a faithful model of the
+  failing test complete with class, globals and `try`/`finally` around
+  `Resume` and `Close`, and a nested coroutine body with a dead top-level
+  function added — **agree on both processors**. Reducing it further needs the
+  machine's source, which this repository does not read.
+
+⚠️ **The reproduction is a five-line edit to a file the core already ships**,
+which is why no smaller one is offered: take `threads.a24` out of
+`algol24-vm` 0.7.1's own `libexec/lib`, add
 
 ```algol24
-procedure Deep ();
+private function Spare (Now : Double) : Boolean;
 begin
-    raise 'boom';
+    Exit Now > 0.0;
 end
-
-procedure Outer ();
-begin
-    var Held := 'captured';
-
-    procedure Body ();
-    begin
-        try
-            Deep ();
-        except
-            on e : String do WriteLn ('handler sees: ' + Held);
-        end
-    end
-
-    Body ();
-end
-
-Outer ();
 ```
+
+above `Pending`, and run `algvm --test threads.a24`.
+
+**What it costs this library.** `threads` is green on the interpreter and
+correct compiled, and a consumer program using it agrees on all three
+processors — but the suite cannot be trusted on the VM, so
+`ALGOL24_PROCESSOR=algvm ./test.sh` reports `threads` red at v0.4.1 and the
+unit is **not claimed on three processors**. Nothing in the unit was reshaped to
+suit this, and nothing should be.
+
+### L-12 — a class declared inside a body is `Undefined variable` under the C back end
+
+**Status:** open, the **core's DEF-41**, filed by them 2026-12-13 with a
+reproduction; measured here the same day on **0.7.1**. The C back end is the
+lone outlier — the interpreter and the VM both run it correctly.
+
+⚠️ **It is not refused by name, which is what makes it a defect rather than a
+documented limit.** The compile warns and goes on to emit a program that fails
+at its first use of the class.
+
+**Measured**, all three processors, on a class declared inside a procedure:
 
 ```console
-$ algc  min.a24
-handler sees: captured
-$ algvm min.a24
-Uncaught: Index 1 out of range 0..-1.
+$ algc prog.a24
+value 42
+
+$ algvm prog.a24
+value 42
+
+$ algc --compile --out=out prog.a24
+[WARN] prog.a24:27: Undefined variable 'Derived'.
+
+$ ./prog
+Uncaught: Undefined variable 'Derived'.
+$ echo $?
+70
 ```
 
-**It needs four things at once**, which is why 262 corpus cases never met it: a
-nested subprogram that **captures**, a `try` **inside** it, a raise from a
-**deeper** frame, and the handler **reading a capture**. Remove any one and it
-passes — `conformance/0209` covers a captured handler variable raising in the
-same frame, which is exactly the case that works.
+**What it costs this library.** `threads.a24` declares six classes inside test
+bodies — `Trouble`, `Worker`, `Counter`, `Quiet`, `Poller` and `Selfish` — so
+its **suite cannot be compiled**, one warning per class:
 
-**Measured here, and this is the part worth keeping:** the index is the **cell
-index of whichever capture the handler reads**.
-
-| the handler reads | `algc` | `algvm` |
-| --- | --- | --- |
-| the 1st capture | `sees: first` | `Index 1 out of range 0..-1.` |
-| the 2nd capture | `sees: second` | `Index 2 out of range 0..-1.` |
-| the 3rd capture | `sees: third` | `Index 3 out of range 0..-1.` |
-| no capture at all | `sees: nothing captured` | `sees: nothing captured` |
-| a raise in the **same** frame as the `try` | correct | **correct** |
-
-⚠️ **So the "index tracks the number of statements in the cleanup" reading this
-entry carried first was a coincidence**, and a misleading one: each extra
-statement happened to reach one more capture. The statement count was never the
-variable; the cell index was.
-
-#### What it costs this library
-
-**4 of `threads.a24`'s 33 tests fail under `algvm`** — the four whose cleanup
-or handler reads a captured local after an unwind from a deeper frame. The unit
-is green on the interpreter and on the compiled back end, and its six
-`REFERENCE.md` examples run correctly on all three. ⚠️ **Nothing in the unit is
-implicated and nothing in it was reshaped**, which the diagnosis settles: the
-machine has the defect and this unit is merely the first caller to meet it.
-
-#### The three clues, which all paid
-
-Recorded because they were the whole of this library's contribution and the
-core says each one was load-bearing in finding the cause:
-
-1. **The empty collection.** `0..-1` is `Cells`.
-2. **Substituting a bare `Yield ()` for `Sleep (0)` makes it pass.** The
-   suspension has to happen in a frame **below** the body — in the body's own
-   frame `Cells` is already right and there is nothing to restore.
-3. **The blamed line is innocent.** Diagnostics above `threads.a24:381` print
-   `this is a BodyThread with 6 fields` and list them, because the location is
-   recovered from the instruction pointer *after* the damage.
-
-⚠️ **And the eight shapes this library eliminated were all correct
-eliminations**, which is worth knowing because they looked like wasted effort
-at the time: every one of them either raises in the capturing frame itself or
-has no capture for a handler to read. They are kept here as the record of what
-the fault is **not** — a coroutine body capturing a local; captured state
-touched by a `finally` during a close; a close driven from inside a `try` with
-both an `except` and a `finally`; `this` read after a close; a bound
-`this.Execute` closed from a sibling method; `Exit` from inside a `try`
-carrying a `finally`; a cleanup of one to six statements unwound from a deeper
-frame; and a waiting verb in a second unit, with and without writing a field
-before giving way.
-
-⚠️ **What this library could not do is the last step, and the boundary is the
-point.** Nine shapes narrowed it to four co-occurring conditions and three
-true clues; naming `Cells` needed the machine's source, which `CLAUDE.md`
-puts out of bounds. That is the arrangement working rather than failing — the
-consumer reports, the core diagnoses.
-
-**Not worked around.** `RunDeferred` was rewritten mid-investigation to take a
-batch and clear the queue before running any of it, but that is a genuine
-re-entrancy improvement that stands on its own and it did not change this
-failure.
-
-⚠️ **The same 1-against-2 shape as [L-9], with the sides swapped.** That one
-has the interpreter alone; this one has the VM alone. Between them they are the
-argument for running every probe on all three processors rather than on the
-development default.
-
-### L-9 — an `except` arm's variable writes through to the enclosing scope, interpreted only
-
-**Status:** open, found 2026-12-13 on **0.7.0** while measuring coroutines for
-`threads.a24`. All three processors run, and **the interpreter is the only
-outlier** — the same 1-against-2 shape as the `for … in` per-pass variable that
-0.6.0 fixed, with the sides swapped.
-
-**Found by being bitten rather than by looking.** A probe of the coroutine
-refusals declared `var E : Any` for the coroutine and caught with
-`on e : String`. Identifiers are matched case-insensitively [SRC-011], so those
-are one name — and interpreted, the handler overwrote the coroutine with the
-message String, after which `E.Close ()` answered
-`Undefined property 'Close'.` rather than `A coroutine cannot close itself.`
-⚠️ **That was read as a coroutine defect for several minutes**, which is why
-the reproduction below is three lines rather than a hundred.
-
-**Measured.** Three shapes, each run on all three processors:
-
-```algol24
-// r1 -- an outer variable of the same name
-var E := 'untouched';
-try raise 'boom'; except on e : String do E := E; end
-WriteLn (E);
+```console
+$ algc --compile --test --out=out threads.a24
+[WARN] threads.a24:1147: Undefined variable 'Trouble'.
+[WARN] threads.a24:1293: Undefined variable 'Worker'.
+[WARN] threads.a24:1334: Undefined variable 'Counter'.
+[WARN] threads.a24:1426: Undefined variable 'Quiet'.
+[WARN] threads.a24:1475: Undefined variable 'Poller'.
+[WARN] threads.a24:1574: Undefined variable 'Selfish'.
 ```
 
-```algol24
-// r2 -- no outer variable at all: does the arm's name leak?
-try raise 'boom'; except on Leaked : String do WriteLn ('arm: ' + Leaked); end
-WriteLn ('after: ' + Str (Leaked));
-```
-
-```algol24
-// r3 -- the damaging shape: an accumulator silently changes type
-var Count := 0;
-procedure Hit (); begin Count := Count + 1; end
-try raise 'boom'; except on Count : String do Hit (); end
-WriteLn ('Count = ' + Str (Count));
-```
-
-| | `algc` interpreted | `algvm` | compiled |
-| --- | --- | --- | --- |
-| r1 | `boom` | `untouched` | `untouched` |
-| r2 | `arm: boom` then `after: boom` | `Undefined variable 'Leaked'.` | `Undefined variable 'Leaked'.` |
-| r3 | `Count = boom1` | `Count = 1` | `Count = 1` |
-
-So interpreted, `on X : T do` does not bind a variable scoped to the arm at
-all: it **assigns into the enclosing scope**, creating the name where there was
-none and overwriting the value — and the type — where there was one. The VM and
-the C back end both scope it to the arm and refuse the name afterwards.
-
-⚠️ **r3 is the one that matters.** An Integer accumulator came back holding
-`boom1`: the handler replaced `0` with a String and `Count + 1` became
-concatenation. Nothing is raised, nothing is warned, and the program carries on
-with a variable whose type silently changed — in a language where
-[VAR-006] says a written type is not a suggestion. A handler is also the one
-place a name like `e` is conventional, so colliding with an outer `E`, `e` or
-`Error` costs nothing to do by accident.
-
-**Why this is a defect, and why the right answer is DERIVABLE rather than a
-judgment call.** This entry first said only that two of three processors cannot
-both be right, which left the rule looking like a decision somebody had to
-make. ⚠️ **It is not a decision — the specification already forces one
-answer**, by an argument the core supplied on 2026-12-13 and which was checked
-here on both processors before being written down:
-
-1. **Three arms may share one name.** `on e : Alpha`, `on e : Beta` and
-   `on e : String` on one `try` is legal and prints `beta` then `survived`,
-   because [STM-023] refuses a duplicate **type** on one `try` and says nothing
-   about a duplicate name.
-2. **Two declarations of one name in one scope are refused.** `var e := 1;`
-   followed by `var e := 2;` answers `'e' is already defined.` [VAR-007] — in
-   every scope as of 0.6.1.
-
-So if a handler's variable were a declaration in the **enclosing** scope, the
-legal `try` in (1) would be one name declared three times in one scope, which
-(2) refuses. The only reading consistent with both is that **each arm scopes
-its own variable** — which is exactly [DCL-008]'s treatment of a `for`
-variable, one statement along. ⚠️ **And the interpreter escapes [VAR-007] only
-because it ASSIGNS rather than declares, which is the defect itself.**
-
-So `algvm` and the C back end are right, this is not a choice between two
-defensible readings, and [STM-017] needs a **sentence** rather than a decision.
-An arm variable scoped to its arm is also what every handler in
-`REFERENCE.md` and in the thirteen units already assumes.
-
-**What it costs this library today: nothing, checked rather than assumed.**
-The whole suite is green on 0.7.0 and the 121 reference examples are unchanged,
-so no `on` arm here collides with an enclosing name. The exposure is **ahead**
-of us: `threads.a24`'s third test is *"`WaitFor` raising what ended
-`Execute`"*, which is written with a handler, and a `Thread` holding an
-`Error` field is the obvious shape for carrying a dead thread's reason. So this
-was found one unit before it would have been paid for.
-
-⚠️ **And it is a reason to run the probes on three processors rather than
-one.** Every coroutine measurement taken for `threads.a24` agreed across all
-three; this is the single thing that did not, and running only `algc` — the
-development default, and what `./test.sh` uses — would have recorded the
-interpreter's answer as the language's.
-
-**Confirmed independently.** The core reproduced all three shapes on
-2026-12-13, interpreter the outlier in each, and supplied the derivation above.
-The fix is the compiler's; this entry stays open here as the filed record.
+⚠️ **This is the only unit it touches**, checked across all fourteen: every
+other class in the library is declared at the top level, and `REFERENCE.md`
+holds **no** class-in-a-body in any of its 127 examples. So what the back end
+cannot run is this unit's **tests**, not its surface — a consumer program
+declaring its `Thread` subclass at the top level compiles and runs correctly,
+which is what the compiled claim for `threads` now rests on.
 
 ### L-7 — a declared return type launders an untyped value past the check that refuses it
 
@@ -402,6 +288,282 @@ following lines to the wrong routine. It reported `graph.a24:1660` against
 counts were right; the enclosing-subprogram names were not.
 
 ## Closed
+
+### L-10 — the VM does not restore the captured-cell array when a `try` unwinds into another frame
+
+**Status:** **CLOSED in 0.7.1**, verified here 2026-12-13. Opened 2026-12-13
+on **0.7.0** while building `threads.a24` and **diagnosed by the core the same
+day**; `algvm` was the lone outlier.
+
+⚠️ **IT WAS TWO DEFECTS, AND THE ACCOUNT BELOW NAMES ONE.** The cause recorded
+here — `Unwind` not restoring `Cells` — is real and is fixed. Running this
+library's suite against the machine then found a **second** miss: a class
+declared in a body is one of the frame's locals, and the machine did not box
+it, so in a frame that also declares nested subprograms every read of the class
+name went through a box that was never made. That is what the last two of the
+four failures were reporting as `Undefined property 'Held'`, and
+`threads.a24` declares a `Thread` subclass inside a test block that also
+declares nested subprograms — that shape exactly. Fourth site in the machine's
+history to forget the cell, after the handler variable, the `for … in`
+variable and a nested subprogram's own name.
+
+**Verified here** on the file `algol24-vm` 0.7.1 bundles — `threads.a24`
+exactly as library v0.4.0 ships it — rather than on a fresh reduction:
+
+```console
+$ algvm --test threads.a24
+[INFO] All 33 tests passed.          # 0.7.0 failed 4 of 33
+```
+
+Run 20 times out of 20 green. ⚠️ **That is not a claim that `threads` is green
+on the VM**, which **L-11** is about: the same file breaks if dead code is
+added to it, so this green is a fact about one file and not a property of the
+unit.
+
+⚠️ **THIS ENTRY WAS FIRST WRITTEN UP AS A COROUTINE FAULT AND IT IS NOT ONE.**
+It has nothing to do with coroutines, `finally`, `Close`, threads or this
+library: it is a **plain `try`**, it is **pre-existing**, and it would have been
+there in 0.6.1 for any program of the shape below. What is true is that
+`threads.a24` is the first program in this repository to stand in front of it.
+
+**The cause, from the core**, which has the machine's source and which this
+library does not read: the VM's `Unwind` restores the frame depth, base, stack
+pointer, running subprogram, code, constants and instruction pointer from the
+try record, and does **not** restore `Cells` — the current frame's array of
+captured cells. `DoReturn` restores it; `Unwind` never did. So a raise that
+unwinds into a frame **other than the one it was raised in** leaves `Cells`
+pointing at the raising frame's. Where the handler's frame captures and the
+raising frame does not, `Cells` is the empty list, and reading a capture
+indexes it.
+
+**The reduction, the core's, verified here on both processors before being
+written down:**
+
+```algol24
+procedure Deep ();
+begin
+    raise 'boom';
+end
+
+procedure Outer ();
+begin
+    var Held := 'captured';
+
+    procedure Body ();
+    begin
+        try
+            Deep ();
+        except
+            on e : String do WriteLn ('handler sees: ' + Held);
+        end
+    end
+
+    Body ();
+end
+
+Outer ();
+```
+
+```console
+$ algc  min.a24
+handler sees: captured
+$ algvm min.a24
+Uncaught: Index 1 out of range 0..-1.
+```
+
+**It needs four things at once**, which is why 262 corpus cases never met it: a
+nested subprogram that **captures**, a `try` **inside** it, a raise from a
+**deeper** frame, and the handler **reading a capture**. Remove any one and it
+passes — `conformance/0209` covers a captured handler variable raising in the
+same frame, which is exactly the case that works.
+
+**Measured here, and this is the part worth keeping:** the index is the **cell
+index of whichever capture the handler reads**.
+
+| the handler reads | `algc` | `algvm` |
+| --- | --- | --- |
+| the 1st capture | `sees: first` | `Index 1 out of range 0..-1.` |
+| the 2nd capture | `sees: second` | `Index 2 out of range 0..-1.` |
+| the 3rd capture | `sees: third` | `Index 3 out of range 0..-1.` |
+| no capture at all | `sees: nothing captured` | `sees: nothing captured` |
+| a raise in the **same** frame as the `try` | correct | **correct** |
+
+⚠️ **So the "index tracks the number of statements in the cleanup" reading this
+entry carried first was a coincidence**, and a misleading one: each extra
+statement happened to reach one more capture. The statement count was never the
+variable; the cell index was.
+
+#### What it costs this library
+
+**4 of `threads.a24`'s 33 tests fail under `algvm`** — the four whose cleanup
+or handler reads a captured local after an unwind from a deeper frame. The unit
+is green on the interpreter and on the compiled back end, and its six
+`REFERENCE.md` examples run correctly on all three. ⚠️ **Nothing in the unit is
+implicated and nothing in it was reshaped**, which the diagnosis settles: the
+machine has the defect and this unit is merely the first caller to meet it.
+
+#### The three clues, which all paid
+
+Recorded because they were the whole of this library's contribution and the
+core says each one was load-bearing in finding the cause:
+
+1. **The empty collection.** `0..-1` is `Cells`.
+2. **Substituting a bare `Yield ()` for `Sleep (0)` makes it pass.** The
+   suspension has to happen in a frame **below** the body — in the body's own
+   frame `Cells` is already right and there is nothing to restore.
+3. **The blamed line is innocent.** Diagnostics above `threads.a24:381` print
+   `this is a BodyThread with 6 fields` and list them, because the location is
+   recovered from the instruction pointer *after* the damage.
+
+⚠️ **And the eight shapes this library eliminated were all correct
+eliminations**, which is worth knowing because they looked like wasted effort
+at the time: every one of them either raises in the capturing frame itself or
+has no capture for a handler to read. They are kept here as the record of what
+the fault is **not** — a coroutine body capturing a local; captured state
+touched by a `finally` during a close; a close driven from inside a `try` with
+both an `except` and a `finally`; `this` read after a close; a bound
+`this.Execute` closed from a sibling method; `Exit` from inside a `try`
+carrying a `finally`; a cleanup of one to six statements unwound from a deeper
+frame; and a waiting verb in a second unit, with and without writing a field
+before giving way.
+
+⚠️ **What this library could not do is the last step, and the boundary is the
+point.** Nine shapes narrowed it to four co-occurring conditions and three
+true clues; naming `Cells` needed the machine's source, which `CLAUDE.md`
+puts out of bounds. That is the arrangement working rather than failing — the
+consumer reports, the core diagnoses.
+
+**Not worked around.** `RunDeferred` was rewritten mid-investigation to take a
+batch and clear the queue before running any of it, but that is a genuine
+re-entrancy improvement that stands on its own and it did not change this
+failure.
+
+⚠️ **The same 1-against-2 shape as [L-9], with the sides swapped.** That one
+has the interpreter alone; this one has the VM alone. Between them they are the
+argument for running every probe on all three processors rather than on the
+development default.
+
+### L-9 — an `except` arm's variable writes through to the enclosing scope, interpreted only
+
+**Status:** **CLOSED in 0.7.1**, verified here 2026-12-13. Opened 2026-12-13
+on **0.7.0**, where **the interpreter was the only outlier** — the same
+1-against-2 shape as the `for … in` per-pass variable that 0.6.0 fixed, with
+the sides swapped.
+
+⚠️ **[STM-017] now states the scoping outright**, by the derivation this entry
+argued from rather than by adjudicating a case, which is the better outcome of
+the two: the rule is readable without reconstructing it from [STM-023],
+[VAR-007] and [DCL-008].
+
+**Verified here** on the three-line reproduction below, both processors:
+
+```console
+$ algc l9.a24
+arm saw: a string
+after: 42   is Integer: true
+```
+
+The arm binds its own `Err`; the enclosing `Err` keeps both its value **and
+its type**. Interpreted on 0.7.0 that second line read `after: a string` with
+`is Integer: false`. ⚠️ **The library's own guard stays**: CLAUDE.md's "do not
+reuse a name between a handler arm and its enclosing scope" is now a
+readability rule rather than a correctness one, and is worth keeping as one.
+
+**Found by being bitten rather than by looking.** A probe of the coroutine
+refusals declared `var E : Any` for the coroutine and caught with
+`on e : String`. Identifiers are matched case-insensitively [SRC-011], so those
+are one name — and interpreted, the handler overwrote the coroutine with the
+message String, after which `E.Close ()` answered
+`Undefined property 'Close'.` rather than `A coroutine cannot close itself.`
+⚠️ **That was read as a coroutine defect for several minutes**, which is why
+the reproduction below is three lines rather than a hundred.
+
+**Measured.** Three shapes, each run on all three processors:
+
+```algol24
+// r1 -- an outer variable of the same name
+var E := 'untouched';
+try raise 'boom'; except on e : String do E := E; end
+WriteLn (E);
+```
+
+```algol24
+// r2 -- no outer variable at all: does the arm's name leak?
+try raise 'boom'; except on Leaked : String do WriteLn ('arm: ' + Leaked); end
+WriteLn ('after: ' + Str (Leaked));
+```
+
+```algol24
+// r3 -- the damaging shape: an accumulator silently changes type
+var Count := 0;
+procedure Hit (); begin Count := Count + 1; end
+try raise 'boom'; except on Count : String do Hit (); end
+WriteLn ('Count = ' + Str (Count));
+```
+
+| | `algc` interpreted | `algvm` | compiled |
+| --- | --- | --- | --- |
+| r1 | `boom` | `untouched` | `untouched` |
+| r2 | `arm: boom` then `after: boom` | `Undefined variable 'Leaked'.` | `Undefined variable 'Leaked'.` |
+| r3 | `Count = boom1` | `Count = 1` | `Count = 1` |
+
+So interpreted, `on X : T do` does not bind a variable scoped to the arm at
+all: it **assigns into the enclosing scope**, creating the name where there was
+none and overwriting the value — and the type — where there was one. The VM and
+the C back end both scope it to the arm and refuse the name afterwards.
+
+⚠️ **r3 is the one that matters.** An Integer accumulator came back holding
+`boom1`: the handler replaced `0` with a String and `Count + 1` became
+concatenation. Nothing is raised, nothing is warned, and the program carries on
+with a variable whose type silently changed — in a language where
+[VAR-006] says a written type is not a suggestion. A handler is also the one
+place a name like `e` is conventional, so colliding with an outer `E`, `e` or
+`Error` costs nothing to do by accident.
+
+**Why this is a defect, and why the right answer is DERIVABLE rather than a
+judgment call.** This entry first said only that two of three processors cannot
+both be right, which left the rule looking like a decision somebody had to
+make. ⚠️ **It is not a decision — the specification already forces one
+answer**, by an argument the core supplied on 2026-12-13 and which was checked
+here on both processors before being written down:
+
+1. **Three arms may share one name.** `on e : Alpha`, `on e : Beta` and
+   `on e : String` on one `try` is legal and prints `beta` then `survived`,
+   because [STM-023] refuses a duplicate **type** on one `try` and says nothing
+   about a duplicate name.
+2. **Two declarations of one name in one scope are refused.** `var e := 1;`
+   followed by `var e := 2;` answers `'e' is already defined.` [VAR-007] — in
+   every scope as of 0.6.1.
+
+So if a handler's variable were a declaration in the **enclosing** scope, the
+legal `try` in (1) would be one name declared three times in one scope, which
+(2) refuses. The only reading consistent with both is that **each arm scopes
+its own variable** — which is exactly [DCL-008]'s treatment of a `for`
+variable, one statement along. ⚠️ **And the interpreter escapes [VAR-007] only
+because it ASSIGNS rather than declares, which is the defect itself.**
+
+So `algvm` and the C back end are right, this is not a choice between two
+defensible readings, and [STM-017] needs a **sentence** rather than a decision.
+An arm variable scoped to its arm is also what every handler in
+`REFERENCE.md` and in the thirteen units already assumes.
+
+**What it costs this library today: nothing, checked rather than assumed.**
+The whole suite is green on 0.7.0 and the 121 reference examples are unchanged,
+so no `on` arm here collides with an enclosing name. The exposure is **ahead**
+of us: `threads.a24`'s third test is *"`WaitFor` raising what ended
+`Execute`"*, which is written with a handler, and a `Thread` holding an
+`Error` field is the obvious shape for carrying a dead thread's reason. So this
+was found one unit before it would have been paid for.
+
+⚠️ **And it is a reason to run the probes on three processors rather than
+one.** Every coroutine measurement taken for `threads.a24` agreed across all
+three; this is the single thing that did not, and running only `algc` — the
+development default, and what `./test.sh` uses — would have recorded the
+interpreter's answer as the language's.
+
+**Confirmed independently.** The core reproduced all three shapes on
+2026-12-13, interpreter the outlier in each, and supplied the derivation above.
+The fix is the compiler's; this entry stays open here as the filed record.
 
 ### L-8 — a resolution error printed no location, where [ERR-005] promises one
 
@@ -1145,12 +1307,62 @@ would fail for an unrelated reason on a root-owned install. Running the real
 binary fixes it as a side effect, the export now reaching the program it was
 written for.
 
-### H-4 — unbounded recursion ends the process with a signal, and takes buffered output with it
+### H-4 — unbounded recursion ended the process with a signal, and took buffered output with it
 
-**Status:** recorded 2026-11-12 on 0.3.2, while designing `reflect`. A hazard
-rather than a defect: the specification says nothing about stack exhaustion,
-and a language that keeps live state on the C stack in two of its three
-processors has nothing obvious to promise instead. The library defends itself.
+**Status:** ⚠️ **ITS STING IS CLOSED in 0.7.1**, verified here 2026-12-13;
+recorded 2026-11-12 on 0.3.2 while designing `reflect`. A hazard rather than a
+defect: the specification says nothing about stack exhaustion, and a language
+that keeps live state on the C stack in two of its three processors has nothing
+obvious to promise instead. The library defends itself.
+
+**Both halves of the sting are gone, and each was measured here rather than
+taken on report.**
+
+A runaway recursion now **flushes what the program had written** and reports
+the same sentence with the same status on all three processors, where it used
+to die on a signal and take the buffered output with it:
+
+```console
+$ algc so.a24 ; echo "exit $?"
+this line is buffered before the overflow
+Uncaught: The call stack overflowed.
+exit 70
+```
+
+`algvm` adds `at so.a24:5` and is otherwise identical; the compiled binary
+matches the interpreter exactly. ⚠️ **Exit 70 and that sentence are the
+machine's own**, adopted by the other two so a runaway recursion fails alike
+everywhere.
+
+And a coroutine now gets **as much stack as the main execution**, so the figure
+this entry recorded — 119 frames inside a coroutine against the main
+program's 964 — no longer describes anything. Swept interpreted, both bodies
+recursing to a fixed depth:
+
+| depth | main | inside a coroutine |
+| --- | --- | --- |
+| 100, 200, 500, 900 | ok | ok |
+| 1500, 3000 | overflows | overflows |
+
+⚠️ **The PROPERTY is portable where the figure is not.** Each platform matches
+its own main thread, so the number still depends on `ulimit -s` and the
+architecture — what is now guaranteed is that a thread body may recurse as
+deeply as the program that started it, which is the part a library can design
+against. This is what the ≈1 MB-against-8 measurement in this entry was really
+complaining about.
+
+⚠️ **WHAT REMAINS, AND IT IS WHY `reflect`'s CYCLE GUARD IS UNTOUCHED.** An
+overflow is still **fatal and uncatchable** — a `try` around the recursion does
+not see it:
+
+```console
+$ algc h4.a24
+Uncaught: The call stack overflowed.
+```
+
+So a describer walking a cyclic graph still ends the process; it now ends it
+legibly instead of with SIGSEGV and an empty stdout. The five tests that pin
+the guard stay exactly as they are, and `Describe` is still wrong without it.
 
 **Why it is recorded now.** Before reflection a generic walk over somebody
 else's data could not be written at all, so this was only reachable by writing

@@ -1,11 +1,13 @@
 # Notes: `threads.a24`, and the two faults `finally` closes on the way
 
-**Status:** **BUILT, 2026-12-13.** `threads.a24` exists with the whole of §3's
-surface, 33 tests, six `REFERENCE.md` entries and one foreign function. §5a
-carries the 0.7.0 readiness check that preceded it and §5b what the building
-found. What remains open is §6 and `DEFECTS.md` **L-10** — a pre-existing VM `try`
-defect, not the unit's and not coroutines', which four of its tests are the
-first here to meet. Written 2026-12-12 out of a consensus
+**Status:** **BUILT, 2026-12-13**, and **shipped as library v0.4.0** the same
+day. `threads.a24` exists with the whole of §3's surface, 34 tests, six
+`REFERENCE.md` entries and one foreign function. §5a carries the 0.7.0
+readiness check that preceded it, §5b what the building found and **§5c what
+0.7.1 found a few hours after the release** — which is a real liveness bug of
+this unit's own, now fixed, and `DEFECTS.md` **L-11** and **L-12** in the
+language. L-10, which §5b and this header blamed for the VM gap, is **closed**;
+the gap is not. Written 2026-12-12 out of a consensus
 reached with the core session the same day, against its `PLAN-THREADS.md` and `PROPOSAL-THREADS.md`
 in the compiler project.
 
@@ -858,6 +860,10 @@ either; level 3 is untested by construction.
 
 ## 5b. What building it found, 2026-12-13
 
+⚠️ **Read this section as the record of that day.** Two of its claims were
+corrected within hours by §5c: the suite is **34** tests, not 33, and the VM
+gap below outlived the defect it is attributed to.
+
 `threads.a24`: 33 tests, no `uses` at all, and `threadsffi.c` carrying **one**
 function — a nap, which is the only thing on §3's surface Algol-24 cannot
 express. A spin on `clock ()` would burn a core for the duration, and `uses crt`
@@ -944,6 +950,13 @@ failing assertion to offer, only a program that never ends.
 
 ### What is not claimed, and one defect that turned out not to be ours
 
+⚠️ **SUPERSEDED BY §5c: L-10 IS CLOSED IN 0.7.1 AND THE VM GAP IS NOT.** The
+four failures below really were L-10's and really do pass on 0.7.1 — but the
+file that passes breaks again if dead code is added to it (`DEFECTS.md`
+**L-11**), so this section's implicit promise, that closing L-10 would make
+`threads` green on three processors, did not hold. It is left standing because
+the diagnosis in it is correct and because the way it was wrong is the point.
+
 ⚠️ **Four of the 33 tests fail under `algvm`**, and `DEFECTS.md` **L-10** is
 the reason — but **not** for the reason this section first gave. It was written
 up here as a coroutine-and-`Close` fault of the unit's surroundings; the core
@@ -967,9 +980,133 @@ So: green on the interpreter and the compiled back end, six reference examples
 correct on all three, and **"works on all three" is written nowhere for this
 unit** until L-10 closes.
 
+⚠️ **THAT SENTENCE IS WRONG TWICE AND §5c CORRECTS BOTH.** "The compiled back
+end" was never the suite — L-12 means it cannot be compiled at all — and
+"until L-10 closes" named the wrong condition, L-10 having closed without
+making the unit green on the VM. The six reference examples on all three is the
+one part that holds.
+
 And §3's architecture warning stands unchanged: these tests exercise the
 **surface**, the switch underneath is hand-written assembly, and nothing here
 has run on x86-64, on Windows or on a second carrier.
+
+---
+
+## 5c. What 0.7.1 found, hours after v0.4.0 shipped, 2026-12-13
+
+The core released **0.7.1** pinning library v0.4.0, closing L-9 and L-10 and
+H-4's sting. Verifying that release found a bug in **this unit** that the
+release had nothing to do with, which is the part of this section worth
+reading.
+
+### The suite was green because nobody had run it enough times
+
+`./test.sh` on 0.7.1 failed one `threads` test —
+`Sleep Naps On The Main Carrier And Gives Way In A Thread` — with
+`Thread.WaitFor: nothing is left that could let this thread finish.`, which is
+this unit's own deadlock raise. Run alone the suite passed 33 of 33. So the
+first measurement was the rate:
+
+```console
+$ for i in $(seq 1 200); do algc --test threads.a24; done
+8 of 200 runs failed
+```
+
+⚠️ **A 4% flake, shipped in v0.4.0, and the release's green run was one sample
+of it.** Seven deliberate reds were recorded for this unit before it shipped
+(§5b) and none of them was this, because every one of them asked *whether* a
+property held and none asked *how often*. ⚠️ **A liveness property needs
+repetition to be tested**, and that is the lesson this section exists for: for
+anything whose failure is a timing coincidence, a single green run is not a
+measurement, it is one trial.
+
+### The cause: two questions about one instant, asked at two instants
+
+`StepOnce` answers "did anything run?" and `Sleeping` answers "is anything
+waiting for a clock value still ahead?". Together they are meant to partition
+the unfinished threads, and `WaitFor` raises its deadlock only when both say
+no. Each read `clock ()` for itself.
+
+Instrumenting the raise to carry its own numbers out — the harness swallows a
+`WriteLn` from inside a test, so the measurements went into the raise message:
+
+```console
+$ algc --test threads.a24
+[ERROR] RACE skew-before=true skew-after=true gap=1.0002ms wake-minus-before=0.0002ms
+```
+
+⚠️ **`wake-minus-before=0.0002ms` is the whole bug.** `clock ()` is quantized
+to a millisecond (CLAUDE.md records 0.999928 ms as the smallest observable
+step), so the wake time sat **200 nanoseconds** past the tick `StepOnce` read.
+It skipped the thread as not yet due; `Sleeping`, reading the clock a full tick
+later, saw the time had passed and answered that nothing was sleeping; and
+`WaitFor` concluded that nothing could ever let a thread finish that had a
+millisecond left to sleep.
+
+**The fix is that the instant is now the caller's**: both predicates take
+`Now : Double` and each caller reads the clock once per pass. That makes the
+pair exact by construction rather than by a tolerance — a thread skipped as not
+due *is* a thread that is sleeping, whatever the floating-point dust does —
+which is why no epsilon was added anywhere.
+
+⚠️ **Widening the comparison would have been the wrong fix**, and it was the
+tempting one: it would have made the window smaller instead of absent, and left
+a unit whose liveness depended on how long a list walk took.
+
+### Seen red before being believed, in both directions
+
+The regression test — `A Sleeping Thread Is Not A Deadlock However Stale The
+Instant` — does not wait for the coincidence. It lets a thread sleep, waits
+**past** its wake time, and then asks both questions about an instant *before*
+it, so a fresh reading and the caller's reading necessarily disagree and the
+answers must still agree with each other. Deterministic, and it goes red the
+moment the bug is put back:
+
+```console
+$ algc --test threads.a24          # with Sleeping reading the clock again
+[INFO] Test: A Sleeping Thread Is Not A Deadlock However Stale The Instant . [ FAIL ]
+[INFO] 1 of 34 tests failed.
+```
+
+And the fix was measured the same way the bug was: **0 of 400 runs failed**,
+against 8 of 200 before.
+
+⚠️ **One probe in this investigation was a vacuous zero and nearly fooled the
+whole thing.** An instrumented copy was written to the scratch directory as
+`probe.a24` and reported 0 hits in 300 runs — because a unit's name must match
+its file name, so it never compiled, and the loop was counting the absence of
+output from a program that never ran. ⚠️ **"It did not reproduce" needs the
+same evidence as "it passed"**: the run has to be shown to be capable of the
+answer it is not giving. The real file name got 13 of 300 immediately.
+
+### What this cost the VM claim, which is L-11
+
+The fix broke `algvm` — and so does adding dead code to the version that
+passes. Three behaviour-neutral perturbations of the shipped file, one of them
+an unused private function, move the VM's failure between four different tests
+and two symptoms. `DEFECTS.md` **L-11** has the table and the controls.
+
+⚠️ **So the VM gap outlived the defect that was blamed for it.** §5b and this
+document's header both said the four failures were L-10's, which was true, and
+read as though closing L-10 would make `threads` green on three processors,
+which was not. The honest statement is narrower than either: the shipped file
+passes 33 of 33 on the VM, that green is not a property of the unit, and
+**nothing in the unit was reshaped to earn it or to keep it.**
+
+### And the compiled claim was wider than what had been run
+
+§5b and CLAUDE.md both said `threads` was green "on the compiled back end".
+What had actually been compiled was never the suite. It cannot be: this unit
+declares six classes inside test blocks and `DEFECTS.md` **L-12** — the core's
+DEF-41 — makes a class declared in a body `Undefined variable` under the C back
+end. What is true, and was measured rather than inferred, is that a **consumer**
+of the unit agrees on all three processors: a `Thread` subclass at the top
+level driving `Sleep`, `RunThreads`, `WaitFor`, `CriticalSection` and `Gate`
+prints identically interpreted, compiled and on the VM.
+
+⚠️ **Compiling a unit's suite and compiling a consumer of it are different
+claims.** Every other unit here can do both, which is why the distinction had
+never needed making.
 
 ---
 

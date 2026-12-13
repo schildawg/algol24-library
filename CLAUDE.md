@@ -591,7 +591,29 @@ Learned here, by use:
   silently replaces the outer variable's value *and type*. ⚠️ **Do not reuse a
   name between a handler arm and its enclosing scope**, whatever the compiler
   settles on, and prefer a specific arm name — `Err`, not `e` — where anything
-  of that name is in scope.
+  of that name is in scope. ⚠️ **L-9 is CLOSED in 0.7.1 and [STM-017] now
+  states the scoping outright**, so this is a readability rule rather than a
+  correctness one — worth keeping as one, since a reader still has to work out
+  which `Err` an arm means.
+- ⚠️ **A CLASS DECLARED INSIDE A BODY DOES NOT COMPILE, and it is not refused
+  by name.** The interpreter and the VM run it; the C back end warns
+  `Undefined variable 'Derived'.` at compile time and emits a program that
+  raises the same thing at its first use, exit 70. That is `DEFECTS.md`
+  **L-12**, the core's DEF-41. Only `threads.a24` does it — six classes inside
+  test blocks — which is why **that unit's suite cannot be compiled** while
+  every other unit's can. Declare a class at the top level unless it is in a
+  test that will never be compiled, and do not read "the unit compiles" as "its
+  tests compile". Measured 2026-12-13 on 0.7.1.
+- ⚠️ **TWO QUESTIONS ABOUT ONE INSTANT MUST SHARE ONE `clock ()` READING.**
+  `threads` shipped a scheduler whose "is anything due?" and "is anything
+  sleeping?" each read the clock for themselves, which made them disagree about
+  the same moment roughly once in twenty-five runs and raise a deadlock about a
+  thread with a millisecond left to sleep. With the clock quantized to a
+  millisecond the wake time can sit 200 **nanoseconds** past the tick the first
+  question read, so it is skipped as not yet due and then seen by the second,
+  a tick later, as not sleeping. The fix is to pass the instant in rather than
+  to widen a comparison. ⚠️ **And a liveness property needs REPETITION to be
+  tested, not one run** — the suite was green on the first 33 runs anyone did.
 - ⚠️ **`clock ()` ticks at ONE MILLISECOND, which bounds any deadline built on
   it.** Measured 2026-12-13 on 0.7.0: the smallest observable step is
   0.999928 ms. It answers seconds as a Double [RT-012] — already recorded —
@@ -896,12 +918,13 @@ here spawns a **fresh program**, never forks.
 | `file` | whole-file: `ReadAll`, `WriteAll`, `AppendAll`, `ReadLines`, `WriteLines`, `Exists`, `IsDirectory`, `FileSize`, `Erase`, `Rename`, `CopyFile`; streaming: the `InFile` reader (`ReadLine`, `AtEnd`, `ReadBytes`) and the `OutFile` writer (`Write`, `WriteLine`, `WriteBytes`, `Flush`) with `AppendFile` inheriting it, each with `Position`, `Seek`, `Size` and an idempotent `Close`, no free-function aliases on any of them; `RecordFile` indexes fixed-width records by number — Turbo Pascal's `file of Record` with the width given rather than computed; directories through the `Directory` iterator and `Entries`, paths through `SplitPath` (answering a `PathParts`) and `FullPath`, which need no C at all; `fileffi.c` is C99 plus POSIX `dirent`, which mingw-w64 also ships — so it still cross-compiles for Windows | 43 | complete |
 | `strings` | `Trim`, `Upper`, `Lower`, `Repeat`, `Split`, `Join`, `Delete`, `Insert`, `Replace` — every one an `extension`, so each may be written `Trim (S)` or `S.Trim ()`; `Join`'s receiver is a List rather than a String; ASCII-only case, `Delete` and `Insert` total over any index, no C at all | 48 | complete |
 | `time` | `Now`, `UtcNow`, `At`, `UtcAt` answering a `DateTime` with `Text`; `UtcOffset`, `IsDaylightSaving`; `timeffi.c` is C89 `localtime_r`. `GetDate`/`GetTime`'s four `var` parameters become one returned object; `SetDate`/`SetTime` are absent, needing root | 9 | complete |
-| `threads` | virtual threads over the 0.7.0 coroutines, with the scheduler here: the `Thread` class (`Execute`, `Start`, `Terminate`/`Terminated`, `WaitFor`, `Finished`, `Synchronize`, `Queue`), `Spawn`, `Sleep`, `RunThreads`, `CriticalSection` (`Enter`, `TryEnter`, `Leave`) and a manual-reset `Gate` (`Signal`, `Reset`, `WaitFor`); one carrier, so nothing blocks and everything that waits gives way; `threadsffi.c` is **one** function, a nap, since a sleep is the only thing on the surface Algol-24 cannot express | 33 | complete |
+| `threads` | virtual threads over the 0.7.0 coroutines, with the scheduler here: the `Thread` class (`Execute`, `Start`, `Terminate`/`Terminated`, `WaitFor`, `Finished`, `Synchronize`, `Queue`), `Spawn`, `Sleep`, `RunThreads`, `CriticalSection` (`Enter`, `TryEnter`, `Leave`) and a manual-reset `Gate` (`Signal`, `Reset`, `WaitFor`); one carrier, so nothing blocks and everything that waits gives way; `threadsffi.c` is **one** function, a nap, since a sleep is the only thing on the surface Algol-24 cannot express | 34 | complete |
 | `dos` | `DiskFree`, `DiskSize` by path rather than drive number and unbounded rather than `LongInt`; `GetEnv`, `HasEnv`, `Environment` answering a List, `EnvName`/`EnvValue`; `Exec` through `posix_spawn` with an argument List and **no shell**; `dosffi.c` is POSIX, not C99 | 14 | complete |
 
-The Tests column is the unit's own `test` blocks, 621 in all — counted with
+The Tests column is the unit's own `test` blocks, 622 in all — counted with
 `grep -c "^test '"`, every one being top-level and single-quoted. `threads`
-added 33 of them on 2026-12-13.
+added 34 of them on 2026-12-13, the last being the regression test for a
+liveness bug of its own that v0.4.0 shipped — see `NOTES-THREADS.md` §5c.
 ⚠️ **Two rows had drifted and were corrected on 2026-12-12**: `file` read 40
 against 43, `dos` read 13 against 14, and the total read 584. A count in this
 table is cheap to re-derive and goes stale silently, so re-derive it rather
@@ -1079,14 +1102,19 @@ in units and in `REFERENCE.md` examples. 0.3.1 is where `Fields`, `TypeOf`,
 **not** use `New`, so L-6 never applied to it, and claiming 0.3.2 on its
 account would be wrong.
 
+⚠️ **0.7.1 is what to recommend to anyone using `threads`**, for reasons
+outside the unit: it is where L-9 and L-10 close and where a coroutine gets a
+full stack (H-4). The floor stays **0.7.0**, which is where coroutines exist at
+all. Advice, not a floor — the same shape as the next paragraph.
+
 ⚠️ **0.3.2 is still what to recommend to anyone using `reflect`**, for a
 reason outside the unit: before it, the extension-versus-member warning went
 to **stdout** (L-4), so a consumer whose class had a clashing member name got
 a line added to their own program's output. Advice, not a floor.
 
 The twelve units other than `reflect` are verified working on **0.2.4**,
-**0.3.0**, **0.3.1**, **0.3.2**, **0.4.1**, **0.6.0**, **0.6.1** and
-**0.7.0**, which is current — 0.3.0 unified
+**0.3.0**, **0.3.1**, **0.3.2**, **0.4.1**, **0.6.0**, **0.6.1**, **0.7.0**
+and **0.7.1**, which is current — 0.3.0 unified
 Char and String equality and broke nothing here, because this library had
 worked around the seam at 44 sites rather than being bitten by it a fifth time;
 0.3.1 added reflection; 0.3.2 closed **L-4, L-5 and L-6**, emptying
@@ -1113,25 +1141,48 @@ added the suite reads **fourteen units, 0 failures**,
 
 What 0.7.0 *cost* is two defects found by using it — `DEFECTS.md` **L-9** and
 **L-10**, one in each direction, the interpreter the outlier in the first and
-the VM in the second — and a figure worth knowing before any unit uses a
-coroutine: **H-4**'s coroutine stack is 119 frames interpreted against the main
-program's 964, which is not a coroutine pathology but a ≈1 MB stack against the
-process's 8, measured by sweeping `ulimit -s`, and so a constraint on any thread
-body that recurses rather than a fault.
+the VM in the second. ⚠️ **Both are CLOSED in 0.7.1 and both were verified
+here**, L-9 on its own three-line reproduction and L-10 on the file
+`algol24-vm` 0.7.1 bundles, which is `threads.a24` exactly as v0.4.0 ships it:
+33 of 33 under `algvm`, 20 runs out of 20, where 0.7.0 failed four.
+⚠️ **L-10 turned out to be TWO defects and this file's summary of it named
+one** — the second, found by the core running *this library's suite* against
+the machine, is that a class declared in a body was not boxed, which is what
+the last two failures were really reporting. A consumer's tests found what
+eleven of the core's own gates did not.
 
-⚠️ **`threads` IS NOT CLAIMED ON THREE PROCESSORS, AND THE REASON IS THE VM'S
-AND NOT THE UNIT'S.** It is green on the interpreter (33 of 33) and on the
-compiled back end, and its six `REFERENCE.md` examples run correctly
-interpreted, compiled and on the VM — but **4 of its 33 tests fail under
-`algvm`**. That is `DEFECTS.md` **L-10**: the VM's `Unwind` does not restore
-the frame's captured-cell array, so a `try` that unwinds into a frame other
-than the one the raise came from reads a capture out of an empty list.
-⚠️ **It is a plain `try`, it is PRE-EXISTING, and it is not about coroutines
-or this unit** — diagnosed by the core from the machine's source and reduced to
-23 lines with no coroutine, no `finally`, no `Close` and no library in it. This
-unit is simply the first program here to stand in front of it, and nothing in
-it was reshaped. ⚠️ **Still do not write "works on all three" for it** until
-L-10 closes: the claim is about what has been run, whosever fault the gap is.
+**H-4's sting is closed in 0.7.1 too**, and the figure this file carried is
+retired: a coroutine now gets as much stack as the main execution — swept
+interpreted, both survive 900 frames and both overflow at 1500, where it was
+119 against 964 — and a runaway recursion flushes its output and reports
+`Uncaught: The call stack overflowed.` with exit 70 on all three. ⚠️ **The
+property is portable where the number is not**, each platform matching its own
+main thread, so a thread body may recurse as deeply as the program that started
+it and that is the part to design against. An overflow is still **fatal and
+uncatchable**, so `reflect`'s cycle guard stays load-bearing.
+
+⚠️ **`threads` IS STILL NOT CLAIMED ON THREE PROCESSORS, AND THE REASON
+CHANGED UNDER IT.** L-10 closing did not settle this; `DEFECTS.md` **L-11** did
+the opposite. The shipped file passes 33 of 33 on `algvm` — and adding a
+private function that is **never called** makes an unrelated test fail. So that
+green is a fact about one file rather than a property of the unit, and the four
+tests that have failed across such perturbations move with the code's layout.
+⚠️ **Do not read a green `algvm` run of `threads` as evidence** until L-11
+closes, and do not reshape the unit to keep one: the control that settles it is
+giving the two predicates a parameter their bodies **ignore**, which leaves
+behavior identical to the passing file and still fails.
+
+⚠️ **AND THE COMPILED CLAIM FOR `threads` IS NARROWER THAN THIS FILE SAID.**
+It read "green on the interpreter (33 of 33) and on the compiled back end",
+which is wrong about the second: `DEFECTS.md` **L-12** — the core's DEF-41 —
+means a class declared inside a body is `Undefined variable` under the C back
+end, and this unit declares six of them inside test blocks, so **its suite
+cannot be compiled at all**. What is true, and measured 2026-12-13, is that a
+consumer program — a `Thread` subclass at the top level, `Sleep`,
+`RunThreads`, `WaitFor`, `CriticalSection` and `Gate` — gives identical output
+interpreted, compiled and on the VM. ⚠️ **Compiling a unit's SUITE and
+compiling a CONSUMER of it are different claims**, and only the second was ever
+run here.
 
 `strings` notes: it is the second unit after `testing` with no `*ffi.c`, and
 `reflect` is now the third — the three that are portable as written, with

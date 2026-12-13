@@ -143,15 +143,19 @@ begin
     end
 end
 
-/// Gives every thread that is due a turn, and answers whether any ran.
+/// Gives every thread due at Now a turn, and answers whether any ran.
 ///
 /// The walk is over a snapshot, so a thread started by another thread during
 /// this pass gets its first turn on the next one rather than disturbing this
 /// one.
-private function StepOnce () : Boolean;
+///
+/// The instant is the caller's rather than this routine's, so that this
+/// question and `Sleeping` are answered about the same moment. A thread
+/// skipped here as not yet due is therefore sleeping there, which is what
+/// stops a wait reporting a deadlock that is really a sleep.
+private function StepOnce (Now : Double) : Boolean;
 begin
     var Ran := False;
-    var Now := clock ();
 
     for var T in Runnable do
         if (not T.Finished ()) and (T.WakeAt <= Now) then
@@ -173,14 +177,17 @@ begin
     Exit False;
 end
 
-/// Whether some unfinished thread is waiting for a clock value still ahead.
+/// Whether some unfinished thread is waiting for a clock value after Now.
 ///
 /// The difference between "nothing can run" and "nothing can run yet", which
 /// is what keeps a wait from reporting a deadlock that is really a sleep.
-private function Sleeping () : Boolean;
+///
+/// Takes the instant for the reason `StepOnce` does: the two partition the
+/// unfinished threads only when they are asked about one moment. Reading the
+/// clock here instead cost this unit a wait that raised a deadlock about a
+/// thread with a millisecond left to sleep, roughly once in twenty-five runs.
+private function Sleeping (Now : Double) : Boolean;
 begin
-    var Now := clock ();
-
     for var T in Runnable do
         if (not T.Finished ()) and (T.WakeAt > Now) then Exit True;
 
@@ -359,10 +366,15 @@ begin
                     // `Turn` already answers which of the two happened.
                     if Turn (this) then EndNow (this);
                 end
-                else if not StepOnce () then
+                else
                 begin
-                    if Sleeping () then Nap (1);
-                    else raise 'Thread.WaitFor: nothing is left that could let this thread finish.';
+                    var Now := clock ();
+
+                    if not StepOnce (Now) then
+                    begin
+                        if Sleeping (Now) then Nap (1);
+                        else raise 'Thread.WaitFor: nothing is left that could let this thread finish.';
+                    end
                 end
             end
         end
@@ -520,13 +532,15 @@ begin
     begin
         RunDeferred ();
 
-        if not StepOnce () then
+        var Now := clock ();
+
+        if not StepOnce (Now) then
         begin
             if not Pending () then break;
 
-            if clock () >= Deadline then break;
+            if Now >= Deadline then break;
 
-            if Sleeping () then Nap (1);
+            if Sleeping (Now) then Nap (1);
             else break;
         end
 
@@ -950,6 +964,51 @@ begin
 
     AssertTrue (T.Finished ());
     AssertEqual (0.0, T.WakeAt);
+end
+
+/// A sleeping thread must never be reported as a deadlock, and this is the
+/// test that holds the two questions to one instant.
+///
+/// `StepOnce` and `Sleeping` partition the unfinished threads -- due, or not
+/// due yet -- but only when both are asked about the same moment. Each used to
+/// read the clock for itself, and `clock ()` is quantized to a millisecond, so
+/// a wake time landing a couple of hundred nanoseconds past the tick `StepOnce`
+/// read was skipped as "not due" and then seen by `Sleeping`, a tick later, as
+/// "not sleeping" -- from which `WaitFor` concluded that nothing could ever let
+/// the thread finish. Measured at 8 runs in 200 before the instant became an
+/// argument.
+///
+/// Waiting past the wake time and then asking about an instant BEFORE it is
+/// what makes the disagreement deliberate rather than a race to be caught: a
+/// fresh reading says due, the caller's reading says not yet, and the answers
+/// must still agree with each other.
+test 'A Sleeping Thread Is Not A Deadlock However Stale The Instant';
+begin
+    Quiesce ();
+
+    procedure Body ();
+    begin
+        Sleep (2);
+    end
+
+    var T := Spawn (Body);
+
+    // One turn, so the body reaches its Sleep and records a wake time.
+    AssertTrue (RunThreads (clock ()));
+    AssertTrue (T.WakeAt > 0.0);
+
+    while clock () <= T.WakeAt do Nap (1);
+
+    var Stale := T.WakeAt - 0.000001;
+
+    AssertTrue (not StepOnce (Stale));
+    AssertTrue (Sleeping (Stale));
+
+    // And at the wake time itself it is due rather than sleeping, or a wait
+    // would nap for ever instead of giving it its turn.
+    AssertTrue (not Sleeping (T.WakeAt));
+    AssertTrue (StepOnce (T.WakeAt));
+    AssertTrue (T.Finished ());
 end
 
 /// One of the six the design owed: a thread per item, each seeing its own.
