@@ -1,7 +1,11 @@
 # Notes: `threads.a24`, and the two faults `finally` closes on the way
 
-**Status:** open, with its dependency **met and measured** — §5a carries the
-0.7.0 readiness check of 2026-12-13. Written 2026-12-12 out of a consensus
+**Status:** **BUILT, 2026-12-13.** `threads.a24` exists with the whole of §3's
+surface, 33 tests, six `REFERENCE.md` entries and one foreign function. §5a
+carries the 0.7.0 readiness check that preceded it and §5b what the building
+found. What remains open is §6 and `DEFECTS.md` **L-10** — a pre-existing VM `try`
+defect, not the unit's and not coroutines', which four of its tests are the
+first here to meet. Written 2026-12-12 out of a consensus
 reached with the core session the same day, against its `PLAN-THREADS.md` and `PROPOSAL-THREADS.md`
 in the compiler project.
 
@@ -58,10 +62,9 @@ to build the language, something has gone wrong with the arrangement."*
 Waiting costs a release of latency and keeps the record honest with no marking
 required.
 
-⚠️ **INCREMENT 3 LANDED IN 0.7.0 ON 2026-12-13, AND THE DEPENDENCY IS
-CHECKED** — see §5a, which measured every shape this surface rests on across
-all three processors and found them sound. **Nothing here is built yet**;
-what was blocking it no longer is. `threads.a24` rests on `Coroutine`, `Yield`
+⚠️ **INCREMENT 3 LANDED IN 0.7.0 ON 2026-12-13, THE DEPENDENCY WAS CHECKED,
+AND THE UNIT IS NOW BUILT** — §5a is the readiness check and §5b is what
+building it found. `threads.a24` rests on `Coroutine`, `Yield`
 and the lazy walk, which are built-ins and a C stack switch. What this document holds is the agreed
 surface, the three constraints this library brought that the core did not know,
 and **two faults of this library's own** that are recorded here rather than in
@@ -850,6 +853,123 @@ build and a workflow rather than by anyone's measurement — §3's warning stand
 unchanged, and a green `threads.a24` suite here will say nothing about the
 switch underneath it elsewhere. Nothing here has run a second **carrier**
 either; level 3 is untested by construction.
+
+---
+
+## 5b. What building it found, 2026-12-13
+
+`threads.a24`: 33 tests, no `uses` at all, and `threadsffi.c` carrying **one**
+function — a nap, which is the only thing on §3's surface Algol-24 cannot
+express. A spin on `clock ()` would burn a core for the duration, and `uses crt`
+for its nap would make a threading unit drag in a terminal, which is the
+argument that already keeps `Delay` out of `sound`.
+
+⚠️ **A new shim filename costs nothing on the VM, which was measured before the
+C was written.** `CLAUDE.md` records that a `.so` whose name the `algvm` bundle
+already carries shadows the local copy; a name it does **not** carry resolves
+from the working directory on both processors, checked here with a throwaway
+`libprobeffi.so` answering `4242` under each. So a new unit's own shim is the
+ordinary pattern and not the "trick" that note warns about.
+
+### The three day-one tests pass, in the agreed order
+
+1. **The acceptance criterion.** A thread gives way from three frames down a
+   call tree carrying no state, to a budget set by the resumer: 73 suspensions
+   hand-computed as 64 cells + 8 rows + 1 world, 64 cells visited once each,
+   and the arithmetic answering the hand-computed **224407**.
+   ⚠️ **`RunThreads (clock ())` gives exactly one turn per call**, the deadline
+   having already passed, so the count is exact rather than timing-dependent —
+   which is what makes this an assertion rather than an observation. A second
+   test runs the same work in one turn and in many and asserts the answer is
+   identical, since invariance under cadence is the thing a generator cannot
+   give.
+2. **`Close`'s unwind through a real section**, which found a real bug — see
+   below.
+3. **One waiting verb from both sides**: `Sleep` naps on the main carrier and
+   gives way inside a thread, in one run.
+
+All six tests §3 owed are written and pass, `Queue` deferring where
+`Synchronize` does not among them.
+
+### The design decision §4 left open, and how it was taken
+
+§4 left the deadline policy unmeasured: whether the scheduler should read a
+thread's `Current` as a wake time, plainly or negated, or use a field. It also
+said to **establish whether anything wants a thread's `Current` first**.
+
+**Taken as the field, and nothing reads `Current` at all.** `prism` said it
+would report progress through a field regardless, which was the only consumer
+anybody named, so no reading of `Current` needed protecting — and a field is
+explicit where a negated Double is a convention a reader has to be told.
+⚠️ **So a thread may yield any value it likes and this unit takes no interest
+in it**, which is a strictly smaller taking than either option §4 weighed.
+`graph.Delay` and `crt.Delay` keep the plain busy-yield, which §4 already calls
+the behaviour wanted for frame pacing.
+
+⚠️ **Those two still block in C and are still not this unit's to change.** A
+thread calling either stops every other thread. `Sleep` is the verb to use
+inside a thread, every doc comment that touches it says so, and making `graph`
+or `crt` depend on `threads` remains refused for the reason §4 gives.
+
+### Two things the tests caught that reading would not have
+
+1. ⚠️ **THE UNWIND HAD TO RUN AS THE THREAD, AND THE FIRST VERSION DID NOT.**
+   `WaitFor` closed the coroutine directly, so the cleanups ran with the unit's
+   `Active` still naming the main carrier — and `Lock.Leave ()` in a `finally`
+   answered *"this execution does not hold the section"* and **left the lock
+   held**. That is precisely the failure the core asked for this test to find:
+   a section held forever by a thread that no longer exists. Fixed by setting
+   `Active` across the close, in `EndNow`, the way `Turn` already did for a
+   resume. ⚠️ **A conformance case could not have found it**, because the fault
+   was in this library's identity bookkeeping and not in the unwind.
+2. **`Terminate`'s semantics had to be decided rather than inherited.** Free
+   Pascal's `Terminate` only sets a flag, and a body that never polls it would
+   have made `WaitFor` spin for ever. The rule chosen: `Terminate` sets the
+   flag and returns; `WaitFor` gives the thread **one turn** to notice and
+   closes it if it gives way again rather than finishing — and `Turn` already
+   answers which of the two happened, so the test is exact rather than a
+   timeout. A body that polls is never closed, which a test pins by setting a
+   flag after its loop that only a normal return can reach.
+
+### Seen red before being believed
+
+Seven deliberate breaks, each hitting the test meant to catch it: the `Gate`
+losing its signal count, `Enter` taking nothing, `Queue` written as an alias
+for `Synchronize`, the unwind not taking the thread's identity, every body
+closing over one shared variable instead of its own, and `WaitFor` not
+re-raising. ⚠️ **The seventh is the useful one: removing the give-way from
+`Sleep` makes the suite HANG rather than fail**, which is the honest red for a
+liveness property — a cooperative scheduler whose waits do not yield has no
+failing assertion to offer, only a program that never ends.
+
+### What is not claimed, and one defect that turned out not to be ours
+
+⚠️ **Four of the 33 tests fail under `algvm`**, and `DEFECTS.md` **L-10** is
+the reason — but **not** for the reason this section first gave. It was written
+up here as a coroutine-and-`Close` fault of the unit's surroundings; the core
+diagnosed it the same day from the machine's source as a **plain `try`**: the
+VM's `Unwind` does not restore the frame's captured-cell array, so a handler
+that unwinds into a frame other than the one the raise came from reads a
+capture out of an empty list. ⚠️ **Pre-existing, nothing to do with level 1,
+and reducible to 23 lines with no coroutine, no `finally`, no `Close` and no
+library in them** — verified here on both processors. `threads.a24` is simply
+the first program in this repository to stand in front of it, and nothing in
+the unit was reshaped.
+
+⚠️ **The three clues this library contributed all paid, and the eight dead
+ends were correct eliminations** — every one of them either raises in the
+capturing frame itself or has no capture for a handler to read. What this
+library could not do was the last step, because naming `Cells` needs the
+machine's source and `CLAUDE.md` puts that out of bounds. **That is the
+arrangement working:** the consumer narrows and reports, the core diagnoses.
+
+So: green on the interpreter and the compiled back end, six reference examples
+correct on all three, and **"works on all three" is written nowhere for this
+unit** until L-10 closes.
+
+And §3's architecture warning stands unchanged: these tests exercise the
+**surface**, the switch underneath is hand-written assembly, and nothing here
+has run on x86-64, on Windows or on a second carrier.
 
 ---
 

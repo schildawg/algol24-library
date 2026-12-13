@@ -39,6 +39,7 @@ Each example assumes the unit is reachable — run from the directory holding th
 | [`CopyFile`](#readall) | procedure | `file` |
 | [`CopyPut` … `TransparentPut`](#putmodes) | constants | `graph` |
 | [`Cos`](#cos) | function | `math` |
+| [`CriticalSection`](#criticalsection) | class | `threads` |
 | [`Crt`](#crt) | unit | `crt` |
 | [`DateTime`](#datetime) | class | `time` |
 | [`Delay`](#delay) | procedure | `crt` and `graph` |
@@ -67,6 +68,7 @@ Each example assumes the unit is reachable — run from the directory holding th
 | [`FloodFill`](#floodfill) | procedure, alias | `graph` |
 | [`Frac`](#frac) | function | `math` |
 | [`FreeSound`](#loadsound) | procedure | `sound` |
+| [`Gate`](#gate) | class | `threads` |
 | [`GetArcCoords`](#getarccoords) | function, alias | `graph` |
 | [`GetAspectRatio`](#getaspectratio) | function | `graph` |
 | [`GetColor`](#getcolor) | function, alias | `graph` |
@@ -148,6 +150,7 @@ Each example assumes the unit is reachable — run from the directory holding th
 | [`Repeat`](#repeat) | extension function | `strings` |
 | [`Replace`](#replace) | extension function | `strings` |
 | [`Round`](#round) | function | `math` |
+| [`RunThreads`](#runthreads) | function | `threads` |
 | [`SameContent`](#samecontent) | extension function | `reflect` |
 | [`Score`](#play) | function | `sound` |
 | [`ScreenHeight`](#screenheight) | function | `graph` |
@@ -170,10 +173,12 @@ Each example assumes the unit is reachable — run from the directory holding th
 | [`Show`](#show) | procedure, alias | `graph` and `crt` |
 | [`Sin`](#sin) | function | `math` |
 | [`SolidLn` … `ThickWidth`](#linestyles) | constants | `graph` |
+| [`Sleep`](#sleep) | procedure | `threads` |
 | [`Sound`](#sound) | procedures | `sound` |
 | [`SoundAvailable`](#soundavailable) | function | `sound` |
 | [`SoundLength`](#loadsound) | function | `sound` |
 | [`SoundPlaying`](#loadsound) | function | `sound` |
+| [`Spawn`](#spawn) | function | `threads` |
 | [`Split`](#split) | extension function | `strings` |
 | [`SplitPath` `FullPath`](#splitpath) | functions | `file` |
 | [`Sqr`](#sqr) | function | `math` |
@@ -187,6 +192,7 @@ Each example assumes the unit is reachable — run from the directory holding th
 | [`TextRows`](#textrows) | function | `graph` and `crt` |
 | [`TextSettings` `ViewSettings`](#textsettings) | classes | `graph` |
 | [`TextWidth` `TextHeight`](#textwidth) | functions | `graph` |
+| [`Thread`](#thread) | class | `threads` |
 | [`Trim`](#trim) | extension function | `strings` |
 | [`Trunc`](#trunc) | function | `math` |
 | [`Upper`](#upper) | extension function | `strings` |
@@ -1468,6 +1474,98 @@ for var Deg := 0; Deg <= 180; Deg := Deg + 90 do
 90 deg -> 6.123233995736766E-17
 180 deg -> -1.0
 ```
+
+---
+
+## CriticalSection
+
+*class* — unit `threads`
+
+**Function**
+
+A lock one execution holds at a time, re-entrant for whoever holds it.
+
+**Declaration**
+
+```algol24
+constructor CriticalSection ();
+
+procedure Enter ()                      take it, giving way until it is free
+function  TryEnter () : Boolean         take it if free, never waiting
+procedure Leave ()                      release one level
+function  Mine () : Boolean             whether this execution holds it
+
+// readable
+Held : Boolean                          whether anybody holds it
+Holder : Any                            the Thread holding it, nil for the main program
+Depth : Integer                         times the holder has entered without leaving
+```
+
+**Remarks**
+
+With one carrier a section is not about memory but about a **sequence**. There
+is no pre-emption here, so no change is ever interrupted part way through by
+the machine — what a section keeps out is a second thread arriving while the
+first has deliberately [given way](#sleep) in the middle of its work, which is
+the only moment a half-finished change can be seen.
+
+⚠️ **Put `Leave` in a `finally`.** A thread suspended inside a section and then
+ended by [`WaitFor`](#thread) releases it only because the cleanup runs, and a
+section held by a thread that no longer exists stops the carrier for good —
+quietly, since nothing reports it. That is the failure this class most needs
+defending against and the `finally` is the whole defence.
+
+`Enter` from the **main program**, on a section a thread holds, is refused
+rather than waiting: the main carrier cannot give way, so nothing could ever
+release it and waiting would hang the program. `TryEnter` is the one to reach
+for there, and where there is other work to get on with.
+
+Re-entrant for its holder, so a routine that takes the section may call another
+that does the same. The section comes free when the last level is left, and
+`Leave` without holding it is refused rather than ignored — ignoring it would
+free somebody else's lock.
+
+**See also**
+
+[`Gate`](#gate), [`Thread`](#thread), [`Sleep`](#sleep), [`RunThreads`](#runthreads)
+
+**Example**
+
+```algol24
+uses threads;
+
+var Lock := CriticalSection ();
+var Log := '';
+
+procedure Careful ();
+begin
+    Lock.Enter ();
+
+    try
+        Log := Log + '<';
+
+        Sleep (0);
+
+        Log := Log + '>';
+    finally
+        Lock.Leave ();
+    end
+end
+
+Spawn (Careful);
+Spawn (Careful);
+
+while RunThreads (clock () + 1.0) do begin end
+
+WriteLn ('one pair closed before the next opened: ' + Log);
+```
+
+```console
+one pair closed before the next opened: <><>
+```
+
+Without the section the two threads interleave at the `Sleep (0)` and the log
+reads `<<>>`.
 
 ---
 
@@ -3125,6 +3223,92 @@ WriteLn (Frac (3.7));
 3.5
 0.7000000000000002
 ```
+
+---
+
+## Gate
+
+*class* — unit `threads`
+
+**Function**
+
+A gate threads wait at until something opens it, and which closes again.
+
+**Declaration**
+
+```algol24
+constructor Gate ();
+
+procedure Signal ()                     open it, and count the signal
+procedure Reset ()                      shut it again
+function  WaitFor (Millis : Integer) : Boolean    whether it let this through
+
+// readable
+Open : Boolean                          whether it stands open
+Signals : Integer                       times it has been signalled, never reset
+```
+
+**Remarks**
+
+Manual-reset: it opens, shuts and opens again, which is why it is a gate and
+not a latch — a latch is one-way in every other language's vocabulary, Java's
+`CountDownLatch` opening once and staying open. And it is not called `Event`
+because `graph` and `crt` each declare an [`Event`](#event) class already
+and consumers write it.
+
+⚠️ **`Signals` is what makes a wakeup impossible to lose, and it is the whole
+reason this class is worth having.** A waiter that compared only `Open` would
+miss a `Signal` that a `Reset` undid before the waiter's next turn: it would
+see the gate shut, conclude nothing had happened, and wait for a second signal
+that may never come. A waiter here records the count on arrival and is let
+through if it has moved, whatever `Open` says by then. That is where every
+hand-rolled gate goes wrong.
+
+`WaitFor` answers whether it was let through, so a timeout is an ordinary
+`False` and not a raise. Inside a thread it gives way while waiting; from the
+main program it naps, a millisecond at a time.
+
+**See also**
+
+[`CriticalSection`](#criticalsection), [`Thread`](#thread), [`Sleep`](#sleep)
+
+**Example**
+
+```algol24
+uses threads;
+
+var Ready := Gate ();
+var Got := '';
+
+procedure Waiter ();
+begin
+    if Ready.WaitFor (1000) then Got := 'let through';
+    else Got := 'timed out';
+end
+
+var T := Spawn (Waiter);
+
+RunThreads (clock ());
+
+WriteLn ('still waiting: ' + Str (not T.Finished ()));
+
+Ready.Signal ();
+Ready.Reset ();
+
+T.WaitFor ();
+
+WriteLn ('gate open now: ' + Str (Ready.Open));
+WriteLn ('the waiter:    ' + Got);
+```
+
+```console
+still waiting: true
+gate open now: false
+the waiter:    let through
+```
+
+The gate is signalled and shut again before the waiter gets another turn, and
+the waiter still goes through.
 
 ---
 
@@ -7619,6 +7803,81 @@ for var V in [0.5, 1.5, 2.5, 3.5] do
 
 ---
 
+## RunThreads
+
+*function* — unit `threads`
+
+**Function**
+
+Gives every runnable thread turns until a deadline, and says if work is left.
+
+**Declaration**
+
+```algol24
+function RunThreads (Deadline : Double) : Boolean;
+```
+
+**Remarks**
+
+The carrier. Nothing a [`Thread`](#thread) was given to do happens until this
+is called, there being no thread of the operating system's here to run it
+behind the program's back.
+
+`Deadline` is an **absolute `clock ()` value in seconds**, not a duration,
+because the language's `clock ()` answers seconds [RT-012] — so a budget is an addition and
+needs no conversion. A frame loop reads
+`while RunThreads (clock () + 0.016) do Present ();` and a program that just
+wants everything done reads `while RunThreads (clock () + 1.0) do begin end`.
+
+⚠️ **A deadline already past gives exactly one turn to each runnable thread**,
+which is what makes a round predictable rather than timing-dependent:
+`RunThreads (clock ())` is one pass. That is the form to reach for in a test.
+
+The answer is whether any thread still has work, so the `while` form above
+ends when everything has finished. Threads get one turn each a pass, so neither
+starves the other. Bodies handed over by [`Thread.Queue`](#thread) run here, on
+this carrier, before the threads get their turns; threads that have finished
+are forgotten on the way out; and where every thread is waiting on a clock the
+carrier naps a millisecond rather than spinning.
+
+**See also**
+
+[`Thread`](#thread), [`Spawn`](#spawn), [`Sleep`](#sleep), [`CriticalSection`](#criticalsection)
+
+**Example**
+
+```algol24
+uses threads;
+
+var Steps := 0;
+
+procedure Work ();
+begin
+    for var I := 0; I < 4; I := I + 1 do
+    begin
+        Steps := Steps + 1;
+
+        Sleep (0);
+    end
+end
+
+Spawn (Work);
+
+var Turns := 0;
+
+while RunThreads (clock ()) do Turns := Turns + 1;
+
+WriteLn ('steps: ' + Str (Steps));
+WriteLn ('turns: ' + Str (Turns));
+```
+
+```console
+steps: 4
+turns: 4
+```
+
+---
+
 ## SameContent
 
 *extension function* — unit `reflect`
@@ -8957,6 +9216,95 @@ WriteLn (Sin (Pi / 2));
 
 ---
 
+## Sleep
+
+*procedure* — unit `threads`
+
+**Function**
+
+Waits for a while, giving way if this execution can and napping if it cannot.
+
+**Declaration**
+
+```algol24
+procedure Sleep (Millis : Integer);
+```
+
+**Remarks**
+
+⚠️ **This is the verb to call inside a thread, and [`Delay`](#delay) is the one
+to avoid there.** `graph.Delay` and `crt.Delay` block in C, where a scheduler
+cannot see them, so a thread that calls either stops **every** other thread for
+the duration. `Sleep` records when the thread wants to be back and gives way,
+and the carrier does not resume it before then.
+
+From the main program, where there is nothing to give way to, it is an ordinary
+sleep.
+
+That is one verb with two behaviours, chosen **per call site** rather than by
+asking whether a scheduler exists anywhere — which matters because the same
+routine is reached from a thread and from the main program in one run of one
+program, and a single global answer would be wrong for one of them.
+
+`Sleep (0)` gives way once inside a thread, which is how to offer a turn
+without waiting on a clock, and does nothing at all on the main carrier. A
+negative count is read as zero.
+
+⚠️ **Inside a coroutine that a `for ... in` walks, every give-way is an
+iteration of that loop** carrying `nil`, so the wait finishes at the consumer's
+pace rather than the clock's. That is true of any bare yield and not only of a
+wait, which is why a thread body is not a generator and should not be walked as
+one.
+
+**See also**
+
+[`Thread`](#thread), [`RunThreads`](#runthreads), [`Delay`](#delay), [`Gate`](#gate)
+
+**Example**
+
+```algol24
+uses threads;
+
+var Ticks := 0;
+var SeenBySleeper := 0;
+
+procedure Sleeper ();
+begin
+    Sleep (10);
+
+    SeenBySleeper := Ticks;
+end
+
+procedure Busy ();
+begin
+    for var I := 0; I < 5; I := I + 1 do
+    begin
+        Ticks := Ticks + 1;
+
+        Sleep (0);
+    end
+end
+
+Spawn (Sleeper);
+Spawn (Busy);
+
+while RunThreads (clock () + 1.0) do begin end
+
+WriteLn ('the busy thread ran ' + Str (Ticks) + ' times');
+WriteLn ('and had reached ' + Str (SeenBySleeper) + ' before the sleeper woke');
+```
+
+```console
+the busy thread ran 5 times
+and had reached 5 before the sleeper woke
+```
+
+The second line is the point: the busy thread had finished all five passes
+while the other was asleep. A `Sleep` that blocked the carrier would answer
+zero there.
+
+---
+
 ## Sound
 
 *procedures* — unit `sound`
@@ -9082,6 +9430,78 @@ volume accepted
 
 See [`Sound`](#sound).
 
+
+---
+
+## Spawn
+
+*function* — unit `threads`
+
+**Function**
+
+A started thread over a plain callable, for the case needing no subclass.
+
+**Declaration**
+
+```algol24
+function Spawn (Body : Any) : Thread;
+```
+
+**Remarks**
+
+The short way to the common case. Subclassing [`Thread`](#thread) earns its
+keep where the thread holds state of its own or wants to read `Terminated`;
+where the work is just a procedure, this is the whole of it.
+
+What it answers is an ordinary `Thread`, already started, so `WaitFor`,
+`Terminate` and `Finished` all read the same as they would on one made by hand.
+And as with `Start`, **nothing of `Body` runs until the carrier turns** —
+[`RunThreads`](#runthreads) or `WaitFor` is what makes it happen.
+
+**See also**
+
+[`Thread`](#thread), [`RunThreads`](#runthreads), [`Sleep`](#sleep)
+
+**Example**
+
+```algol24
+uses threads;
+
+var Log := '';
+
+procedure First ();
+begin
+    for var I := 0; I < 2; I := I + 1 do
+    begin
+        Log := Log + 'a';
+
+        Sleep (0);
+    end
+end
+
+procedure Second ();
+begin
+    for var I := 0; I < 2; I := I + 1 do
+    begin
+        Log := Log + 'b';
+
+        Sleep (0);
+    end
+end
+
+Spawn (First);
+Spawn (Second);
+
+while RunThreads (clock () + 1.0) do begin end
+
+WriteLn ('interleaved: ' + Log);
+```
+
+```console
+interleaved: abab
+```
+
+One turn each a pass, which is what the interleaving shows.
 
 ---
 
@@ -9856,6 +10276,129 @@ A is      16 wide
 a line is 32 tall
 centered at 71 of 300
 turned:   32 by 160
+```
+
+---
+
+## Thread
+
+*class* — unit `threads`
+
+**Function**
+
+One virtual thread: a coroutine of its `Execute`, run by this unit's carrier.
+
+**Declaration**
+
+```algol24
+constructor Thread ();
+
+procedure Execute ()                    the work this thread does; override it
+procedure Start ()                      make the coroutine and queue it
+function  Finished () : Boolean         whether the body has ended
+procedure Terminate ()                  ask it to stop, by setting Terminated
+procedure WaitFor ()                    wait for it, and raise what ended it
+procedure Synchronize (Body : Any)      run Body on the main carrier, and wait
+procedure Queue (Body : Any)            hand Body over, and carry on
+
+// readable
+Terminated : Boolean                    somebody has asked it to stop
+Co : Any                                its coroutine, nil until Start
+WakeAt : Double                         a clock value before which it is left alone
+Failed : Boolean                        whether Execute ended by raising
+Failure : Any                           what it raised
+```
+
+**Remarks**
+
+Free Pascal's `TThread`, named as this language names things. Subclass it,
+override `Execute`, call `Start`, and turn the carrier with
+[`RunThreads`](#runthreads). For a thread that is just a procedure,
+[`Spawn`](#spawn) saves the subclass.
+
+⚠️ **Nothing runs at `Start`.** There is no thread of the operating system's
+behind this, so a started thread sits in the queue until something turns the
+carrier. The base `Execute` **raises** rather than running an empty body and
+reporting success.
+
+`WaitFor` turns the carrier when called from the main program — so the other
+threads keep running while it waits — and gives way when called from inside a
+thread. Either way it raises whatever `Execute` raised, and that is the **only**
+place a thread's failure surfaces: one thread failing must not stop the others,
+so the value is recorded here rather than allowed to escape `RunThreads`. The
+value raised is the one the body raised and not a wrapper round it, whatever
+its type.
+
+⚠️ **`Terminate` is a request and not a kill.** It sets `Terminated` and
+returns; a body that polls the flag finishes tidily on its own turn. A body
+that never polls is ended by `WaitFor`, which gives it one turn to notice and
+then **closes** it — every `finally` between its `Yield` and its body runs, so a
+[`CriticalSection`](#criticalsection) it holds is released. So do the tidying
+without waiting after noticing `Terminated`: a cleanup that gives way is a
+cleanup that gets cut off.
+
+`Synchronize` runs `Body` on the carrier that owns the main program and waits
+for it; `Queue` hands it over and returns at once. ⚠️ **They are not two names
+for one thing**, even with a single carrier: a `Queue`d body has not run when
+`Queue` returns and has run by the caller's next turn. Reach for `Queue` where
+waiting would throw away the parallelism the thread exists for.
+
+⚠️ **Nothing in this unit reads a thread's `Current`.** A sleeping thread
+records its wake time in `WakeAt`, which leaves every value a thread yields
+free to mean whatever the program likes.
+
+**See also**
+
+[`Spawn`](#spawn), [`RunThreads`](#runthreads), [`Sleep`](#sleep),
+[`CriticalSection`](#criticalsection), [`Gate`](#gate)
+
+**Example**
+
+```algol24
+uses threads;
+
+class Loader (Thread);
+var
+    Stage : Integer;
+
+begin
+    constructor Init ();
+    begin
+        super.Init ();
+
+        this.Stage := 0;
+    end
+
+    procedure Execute ();
+    begin
+        for var I := 1; I <= 3; I := I + 1 do
+        begin
+            this.Stage := I;
+
+            Sleep (0);
+        end
+    end
+end
+
+var L := Loader ();
+
+L.Start ();
+
+WriteLn ('before any turn: ' + Str (L.Stage));
+
+RunThreads (clock ());
+
+WriteLn ('after one turn:  ' + Str (L.Stage));
+
+L.WaitFor ();
+
+WriteLn ('finished ' + Str (L.Finished ()) + ' after stage ' + Str (L.Stage));
+```
+
+```console
+before any turn: 0
+after one turn:  1
+finished true after stage 3
 ```
 
 ---

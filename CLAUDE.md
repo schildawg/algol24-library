@@ -896,10 +896,12 @@ here spawns a **fresh program**, never forks.
 | `file` | whole-file: `ReadAll`, `WriteAll`, `AppendAll`, `ReadLines`, `WriteLines`, `Exists`, `IsDirectory`, `FileSize`, `Erase`, `Rename`, `CopyFile`; streaming: the `InFile` reader (`ReadLine`, `AtEnd`, `ReadBytes`) and the `OutFile` writer (`Write`, `WriteLine`, `WriteBytes`, `Flush`) with `AppendFile` inheriting it, each with `Position`, `Seek`, `Size` and an idempotent `Close`, no free-function aliases on any of them; `RecordFile` indexes fixed-width records by number — Turbo Pascal's `file of Record` with the width given rather than computed; directories through the `Directory` iterator and `Entries`, paths through `SplitPath` (answering a `PathParts`) and `FullPath`, which need no C at all; `fileffi.c` is C99 plus POSIX `dirent`, which mingw-w64 also ships — so it still cross-compiles for Windows | 43 | complete |
 | `strings` | `Trim`, `Upper`, `Lower`, `Repeat`, `Split`, `Join`, `Delete`, `Insert`, `Replace` — every one an `extension`, so each may be written `Trim (S)` or `S.Trim ()`; `Join`'s receiver is a List rather than a String; ASCII-only case, `Delete` and `Insert` total over any index, no C at all | 48 | complete |
 | `time` | `Now`, `UtcNow`, `At`, `UtcAt` answering a `DateTime` with `Text`; `UtcOffset`, `IsDaylightSaving`; `timeffi.c` is C89 `localtime_r`. `GetDate`/`GetTime`'s four `var` parameters become one returned object; `SetDate`/`SetTime` are absent, needing root | 9 | complete |
+| `threads` | virtual threads over the 0.7.0 coroutines, with the scheduler here: the `Thread` class (`Execute`, `Start`, `Terminate`/`Terminated`, `WaitFor`, `Finished`, `Synchronize`, `Queue`), `Spawn`, `Sleep`, `RunThreads`, `CriticalSection` (`Enter`, `TryEnter`, `Leave`) and a manual-reset `Gate` (`Signal`, `Reset`, `WaitFor`); one carrier, so nothing blocks and everything that waits gives way; `threadsffi.c` is **one** function, a nap, since a sleep is the only thing on the surface Algol-24 cannot express | 33 | complete |
 | `dos` | `DiskFree`, `DiskSize` by path rather than drive number and unbounded rather than `LongInt`; `GetEnv`, `HasEnv`, `Environment` answering a List, `EnvName`/`EnvValue`; `Exec` through `posix_spawn` with an argument List and **no shell**; `dosffi.c` is POSIX, not C99 | 14 | complete |
 
-The Tests column is the unit's own `test` blocks, 588 in all — counted with
-`grep -c "^test '"`, every one being top-level and single-quoted.
+The Tests column is the unit's own `test` blocks, 621 in all — counted with
+`grep -c "^test '"`, every one being top-level and single-quoted. `threads`
+added 33 of them on 2026-12-13.
 ⚠️ **Two rows had drifted and were corrected on 2026-12-12**: `file` read 40
 against 43, `dos` read 13 against 14, and the total read 584. A count in this
 table is cheap to re-derive and goes stale silently, so re-derive it rather
@@ -1047,10 +1049,11 @@ it wrong.** `reflect` calls the reflection built-ins and nothing else does, so:
 
 | | needs |
 | --- | --- |
+| a consumer of `threads` | **0.7.0** |
 | a consumer of `file` or `graph` | **0.6.0** |
 | a consumer of `reflect` | **0.3.1** |
 | any other unit | **0.1.6** |
-| `./test.sh`, which runs every unit | **0.6.0** |
+| `./test.sh`, which runs every unit | **0.7.0** |
 
 ⚠️ **`file` and `graph` moved to 0.6.0 on 2026-12-12, and it was a deliberate
 purchase rather than a drift.** `file.a24` uses `finally` [STM-025] — in
@@ -1101,16 +1104,34 @@ symbol newer than its bundled snapshot, so "all three" had never been true of
 more than the units with no C. The three closed defects were re-checked on
 0.4.1 and remain closed.
 
-⚠️ **0.7.0 brought coroutines and changed nothing here, which was checked
-rather than assumed.** `./test.sh` is byte-identical to its 0.6.1 run — thirteen
-units, 0 failures, `reference: 121 examples run, 0 wrong`,
-`example: 24 lines, identical interpreted and both ways compiled` — and the
-shims were rebuilt against it first. What 0.7.0 *did* cost is one new defect
-found by using it, `DEFECTS.md` **L-9**, and a figure worth knowing before any
-unit uses a coroutine: **H-4**'s coroutine stack is 119 frames interpreted
-against the main program's 964 — not a coroutine pathology but a ≈1 MB stack
-against the process's 8, measured by sweeping `ulimit -s`, and so a constraint
-on any thread body that recurses rather than a fault.
+⚠️ **0.7.0 brought coroutines and broke nothing here, which was checked
+rather than assumed.** The shims were rebuilt against it first, and the twelve
+pre-existing units' results were unchanged from their 0.6.1 run. With `threads`
+added the suite reads **fourteen units, 0 failures**,
+`reference: 127 examples run, 0 wrong` and
+`example: 24 lines, identical interpreted and both ways compiled`.
+
+What 0.7.0 *cost* is two defects found by using it — `DEFECTS.md` **L-9** and
+**L-10**, one in each direction, the interpreter the outlier in the first and
+the VM in the second — and a figure worth knowing before any unit uses a
+coroutine: **H-4**'s coroutine stack is 119 frames interpreted against the main
+program's 964, which is not a coroutine pathology but a ≈1 MB stack against the
+process's 8, measured by sweeping `ulimit -s`, and so a constraint on any thread
+body that recurses rather than a fault.
+
+⚠️ **`threads` IS NOT CLAIMED ON THREE PROCESSORS, AND THE REASON IS THE VM'S
+AND NOT THE UNIT'S.** It is green on the interpreter (33 of 33) and on the
+compiled back end, and its six `REFERENCE.md` examples run correctly
+interpreted, compiled and on the VM — but **4 of its 33 tests fail under
+`algvm`**. That is `DEFECTS.md` **L-10**: the VM's `Unwind` does not restore
+the frame's captured-cell array, so a `try` that unwinds into a frame other
+than the one the raise came from reads a capture out of an empty list.
+⚠️ **It is a plain `try`, it is PRE-EXISTING, and it is not about coroutines
+or this unit** — diagnosed by the core from the machine's source and reduced to
+23 lines with no coroutine, no `finally`, no `Close` and no library in it. This
+unit is simply the first program here to stand in front of it, and nothing in
+it was reshaped. ⚠️ **Still do not write "works on all three" for it** until
+L-10 closes: the claim is about what has been run, whosever fault the gap is.
 
 `strings` notes: it is the second unit after `testing` with no `*ffi.c`, and
 `reflect` is now the third — the three that are portable as written, with

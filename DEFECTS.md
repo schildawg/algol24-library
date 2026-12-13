@@ -14,6 +14,136 @@ Three kinds of thing, and the distinction matters:
 
 ## Defects
 
+### L-10 — the VM does not restore the captured-cell array when a `try` unwinds into another frame
+
+**Status:** open, found 2026-12-13 on **0.7.0** while building `threads.a24`;
+**diagnosed by the core the same day**, and the diagnosis is what moved this
+entry. `algvm` is the lone outlier — the interpreter and the C back end agree
+and are correct.
+
+⚠️ **THIS ENTRY WAS FIRST WRITTEN UP AS A COROUTINE FAULT AND IT IS NOT ONE.**
+It has nothing to do with coroutines, `finally`, `Close`, threads or this
+library: it is a **plain `try`**, it is **pre-existing**, and it would have been
+there in 0.6.1 for any program of the shape below. What is true is that
+`threads.a24` is the first program in this repository to stand in front of it.
+
+**The cause, from the core**, which has the machine's source and which this
+library does not read: the VM's `Unwind` restores the frame depth, base, stack
+pointer, running subprogram, code, constants and instruction pointer from the
+try record, and does **not** restore `Cells` — the current frame's array of
+captured cells. `DoReturn` restores it; `Unwind` never did. So a raise that
+unwinds into a frame **other than the one it was raised in** leaves `Cells`
+pointing at the raising frame's. Where the handler's frame captures and the
+raising frame does not, `Cells` is the empty list, and reading a capture
+indexes it.
+
+**The reduction, the core's, verified here on both processors before being
+written down:**
+
+```algol24
+procedure Deep ();
+begin
+    raise 'boom';
+end
+
+procedure Outer ();
+begin
+    var Held := 'captured';
+
+    procedure Body ();
+    begin
+        try
+            Deep ();
+        except
+            on e : String do WriteLn ('handler sees: ' + Held);
+        end
+    end
+
+    Body ();
+end
+
+Outer ();
+```
+
+```console
+$ algc  min.a24
+handler sees: captured
+$ algvm min.a24
+Uncaught: Index 1 out of range 0..-1.
+```
+
+**It needs four things at once**, which is why 262 corpus cases never met it: a
+nested subprogram that **captures**, a `try` **inside** it, a raise from a
+**deeper** frame, and the handler **reading a capture**. Remove any one and it
+passes — `conformance/0209` covers a captured handler variable raising in the
+same frame, which is exactly the case that works.
+
+**Measured here, and this is the part worth keeping:** the index is the **cell
+index of whichever capture the handler reads**.
+
+| the handler reads | `algc` | `algvm` |
+| --- | --- | --- |
+| the 1st capture | `sees: first` | `Index 1 out of range 0..-1.` |
+| the 2nd capture | `sees: second` | `Index 2 out of range 0..-1.` |
+| the 3rd capture | `sees: third` | `Index 3 out of range 0..-1.` |
+| no capture at all | `sees: nothing captured` | `sees: nothing captured` |
+| a raise in the **same** frame as the `try` | correct | **correct** |
+
+⚠️ **So the "index tracks the number of statements in the cleanup" reading this
+entry carried first was a coincidence**, and a misleading one: each extra
+statement happened to reach one more capture. The statement count was never the
+variable; the cell index was.
+
+#### What it costs this library
+
+**4 of `threads.a24`'s 33 tests fail under `algvm`** — the four whose cleanup
+or handler reads a captured local after an unwind from a deeper frame. The unit
+is green on the interpreter and on the compiled back end, and its six
+`REFERENCE.md` examples run correctly on all three. ⚠️ **Nothing in the unit is
+implicated and nothing in it was reshaped**, which the diagnosis settles: the
+machine has the defect and this unit is merely the first caller to meet it.
+
+#### The three clues, which all paid
+
+Recorded because they were the whole of this library's contribution and the
+core says each one was load-bearing in finding the cause:
+
+1. **The empty collection.** `0..-1` is `Cells`.
+2. **Substituting a bare `Yield ()` for `Sleep (0)` makes it pass.** The
+   suspension has to happen in a frame **below** the body — in the body's own
+   frame `Cells` is already right and there is nothing to restore.
+3. **The blamed line is innocent.** Diagnostics above `threads.a24:381` print
+   `this is a BodyThread with 6 fields` and list them, because the location is
+   recovered from the instruction pointer *after* the damage.
+
+⚠️ **And the eight shapes this library eliminated were all correct
+eliminations**, which is worth knowing because they looked like wasted effort
+at the time: every one of them either raises in the capturing frame itself or
+has no capture for a handler to read. They are kept here as the record of what
+the fault is **not** — a coroutine body capturing a local; captured state
+touched by a `finally` during a close; a close driven from inside a `try` with
+both an `except` and a `finally`; `this` read after a close; a bound
+`this.Execute` closed from a sibling method; `Exit` from inside a `try`
+carrying a `finally`; a cleanup of one to six statements unwound from a deeper
+frame; and a waiting verb in a second unit, with and without writing a field
+before giving way.
+
+⚠️ **What this library could not do is the last step, and the boundary is the
+point.** Nine shapes narrowed it to four co-occurring conditions and three
+true clues; naming `Cells` needed the machine's source, which `CLAUDE.md`
+puts out of bounds. That is the arrangement working rather than failing — the
+consumer reports, the core diagnoses.
+
+**Not worked around.** `RunDeferred` was rewritten mid-investigation to take a
+batch and clear the queue before running any of it, but that is a genuine
+re-entrancy improvement that stands on its own and it did not change this
+failure.
+
+⚠️ **The same 1-against-2 shape as [L-9], with the sides swapped.** That one
+has the interpreter alone; this one has the VM alone. Between them they are the
+argument for running every probe on all three processors rather than on the
+development default.
+
 ### L-9 — an `except` arm's variable writes through to the enclosing scope, interpreted only
 
 **Status:** open, found 2026-12-13 on **0.7.0** while measuring coroutines for

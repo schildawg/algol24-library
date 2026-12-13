@@ -1,0 +1,1867 @@
+/// Virtual threads over the language's coroutines, with the scheduler here.
+///
+/// Free Pascal's `TThread` shape, named as this language names things. A
+/// `Thread` is a coroutine of its `Execute` and a little bookkeeping; the queue
+/// above them and the loop that turns it are this unit's, by the rule that
+/// anything expressible in Algol-24 belongs in the library. The core owes the
+/// stack switch and nothing else.
+///
+/// There is one carrier, so nothing here blocks: everything that waits gives
+/// way instead. That is the whole of the model and it is what makes the surface
+/// durable -- a program written to `Thread` is meant to run unchanged when real
+/// carriers arrive, which is the reason this is a library and not a staging
+/// post for one.
+///
+/// # Safety
+/// A waiting verb asks `Yield ()` whether it is on something that can give way,
+/// rather than asking whether a scheduler exists, because those differ: the
+/// same verb is reached from a thread and from the main program in one run.
+/// Note that asking is itself a suspension inside a coroutine -- `Yield ()`
+/// gives way and answers -- so a verb with an early exit must take it before
+/// asking.
+///
+/// A bare `Yield ()` inside a coroutine that a `for ... in` walks is an
+/// iteration of that loop, carrying `nil` as the element. That is true of any
+/// bare yield and not only of a wait, so a thread body is not a generator and
+/// should not be walked as one.
+///
+/// Nothing here reads a thread's `Current`. A sleeping thread records its wake
+/// time in a field, which leaves every value a thread yields free for the
+/// program to mean whatever it likes.
+///
+/// `graph.Delay` and `crt.Delay` still block in C and a scheduler cannot see
+/// them, so a thread that calls either stops every other thread. Those two
+/// verbs are not this unit's to change and `Sleep` is the one to reach for
+/// inside a thread.
+unit threads;
+
+// ------------------------------------------------------------- the carrier
+
+/// Every thread that has been started and not yet forgotten.
+private var Runnable : Any := [];
+
+/// The thread being resumed, and `nil` on the main carrier.
+///
+/// This is what tells a waiting verb which execution it is on without asking
+/// the language, and it is the only state that distinguishes the two.
+private var Active : Any := nil;
+
+/// Bodies `Queue` has handed to the main carrier, waiting for its next turn.
+private var Deferred : Any := [];
+
+/// Sleeps for Millis and answers the milliseconds asked of the host.
+///
+/// The one thing on this surface Algol-24 cannot express: a wait written here
+/// would be a spin on `clock ()`, burning a core for the duration. Total, so a
+/// negative count answers zero and sleeps not at all.
+///
+/// # Examples
+/// `A Nap Answers The Milliseconds It Was Asked For`
+///
+/// # Since
+/// 0.7.0
+private function Nap (Millis : Integer) : Integer;
+    external 'alg_libthreads_nap' in 'libthreadsffi.so';
+
+/// Whether this execution is one of this unit's threads.
+private function OnThread () : Boolean;
+begin
+    Exit Active <> nil;
+end
+
+/// Runs the bodies `Queue` has left for the main carrier.
+///
+/// The batch is taken and the queue emptied BEFORE any of it runs, so a body
+/// that queues more work is drained on the next turn rather than extending
+/// this one -- which is what `Queue` promises, and it keeps this routine from
+/// walking a list that changes underneath it.
+private procedure RunDeferred ();
+begin
+    if Deferred.Length = 0 then Exit;
+
+    var Batch := Deferred;
+
+    Deferred := [];
+
+    for var Job in Batch do Job ();
+end
+
+/// Gives one thread a turn, and answers whether it gave way rather than ended.
+///
+/// A raise out of the body arrives here, on the carrier's stack, because that
+/// is where `Resume` puts it. It is recorded against the thread rather than
+/// allowed to leave: one thread failing must not stop the others, and
+/// `WaitFor` is where somebody asks what happened.
+private function Turn (T : Any) : Boolean;
+begin
+    var Was := Active;
+
+    Active := T;
+
+    try
+        Exit T.Co.Resume ();
+    except
+        on Thrown do
+        begin
+            T.Failed := True;
+            T.Failure := Thrown;
+
+            Exit False;
+        end
+    finally
+        Active := Was;
+    end
+end
+
+/// Ends a thread now, by the unwind [RT-039] describes.
+///
+/// `Active` is set across the close for the same reason `Turn` sets it: the
+/// cleanups run inside the thread's own frames, so a `Leave` in a `finally`
+/// has to see itself as the holder. Closing without this answers
+/// `this execution does not hold the section` and leaves the lock held -- which
+/// is the exact failure this unit exists to prevent, and it was found by the
+/// test rather than by reading.
+///
+/// A cleanup may raise, and that raise replaces the close [STM-025]. It is
+/// recorded against the thread like any other failure, so `WaitFor` reports it.
+private procedure EndNow (T : Any);
+begin
+    var Was := Active;
+
+    Active := T;
+
+    try
+        T.Co.Close ();
+    except
+        on Thrown do
+        begin
+            T.Failed := True;
+            T.Failure := Thrown;
+        end
+    finally
+        Active := Was;
+    end
+end
+
+/// Gives every thread that is due a turn, and answers whether any ran.
+///
+/// The walk is over a snapshot, so a thread started by another thread during
+/// this pass gets its first turn on the next one rather than disturbing this
+/// one.
+private function StepOnce () : Boolean;
+begin
+    var Ran := False;
+    var Now := clock ();
+
+    for var T in Runnable do
+        if (not T.Finished ()) and (T.WakeAt <= Now) then
+        begin
+            Turn (T);
+
+            Ran := True;
+        end
+
+    Exit Ran;
+end
+
+/// Whether any thread has work left.
+private function Pending () : Boolean;
+begin
+    for var T in Runnable do
+        if not T.Finished () then Exit True;
+
+    Exit False;
+end
+
+/// Whether some unfinished thread is waiting for a clock value still ahead.
+///
+/// The difference between "nothing can run" and "nothing can run yet", which
+/// is what keeps a wait from reporting a deadlock that is really a sleep.
+private function Sleeping () : Boolean;
+begin
+    var Now := clock ();
+
+    for var T in Runnable do
+        if (not T.Finished ()) and (T.WakeAt > Now) then Exit True;
+
+    Exit False;
+end
+
+/// Drops finished threads, so a long run does not walk a growing list.
+private procedure Forget ();
+begin
+    var Kept : Any := [];
+
+    for var T in Runnable do
+        if not T.Finished () then Kept.Add (T);
+
+    Runnable := Kept;
+end
+
+/// Ends every thread this unit still holds, and empties the carrier.
+///
+/// Called at the START of each test rather than the end, deliberately. A
+/// cleanup that runs last is the one a failing assertion skips, and then one
+/// broken test poisons every later one -- which this library has paid for
+/// once already, in `file`'s directory fixtures. Starting clean does not
+/// depend on the previous test having succeeded.
+private procedure Quiesce ();
+begin
+    for var T in Runnable do
+        if (T.Co <> nil) and (not T.Finished ()) then EndNow (T);
+
+    Runnable := [];
+    Deferred := [];
+    Active := nil;
+end
+
+// ----------------------------------------------------------------- a thread
+
+/// One virtual thread: a coroutine of `Execute`, and what the scheduler needs.
+///
+/// Subclass it and override `Execute`. Nothing of the body runs until `Start`,
+/// and nothing runs after that until somebody turns the carrier with
+/// `RunThreads` or `WaitFor` -- there is no thread of the operating system's
+/// here to run it behind your back.
+///
+/// # Examples
+/// `A Thread Runs Its Own Execute And Not The Base One`
+///
+/// # Since
+/// 0.7.0
+class Thread;
+var
+    /// The coroutine of `Execute`, and `nil` until `Start`.
+    Co : Any;
+
+    /// Set by `Terminate`, and polled by a body that wants to stop tidily.
+    Terminated : Boolean;
+
+    /// A `clock ()` value before which the scheduler leaves this thread alone.
+    ///
+    /// Zero means runnable. `Sleep` is what sets it, and it is a field rather
+    /// than a reading of the thread's `Current` so that a thread may yield any
+    /// value it likes without this unit taking an interest in it.
+    WakeAt : Double;
+
+    /// Whether `Execute` ended by raising, and what it raised.
+    Failed : Boolean;
+    Failure : Any;
+
+begin
+    constructor Init ();
+    begin
+        this.Co := nil;
+        this.Terminated := False;
+        this.WakeAt := 0.0;
+        this.Failed := False;
+        this.Failure := nil;
+    end
+
+    /// The work this thread does. Override it.
+    ///
+    /// The base raises rather than doing nothing, because a thread that runs an
+    /// empty body and reports success is the shape this library refuses
+    /// elsewhere -- a member that appears to work and does not.
+    ///
+    /// # Raises
+    /// Always, unless overridden.
+    procedure Execute ();
+    begin
+        raise 'Thread.Execute must be overridden.';
+    end
+
+    /// Makes the coroutine of `Execute` and queues it. Nothing runs yet.
+    ///
+    /// # Raises
+    /// If this thread has already been started.
+    ///
+    /// # Examples
+    /// `A Started Thread Does Not Run Until The Carrier Turns`
+    procedure Start ();
+    begin
+        if this.Co <> nil then raise 'Thread.Start: this thread has already been started.';
+
+        this.Co := Coroutine (this.Execute);
+
+        Runnable.Add (this);
+    end
+
+    /// Whether the body has ended, by returning, by raising or by being closed.
+    ///
+    /// A thread that was never started has not finished, which is the answer
+    /// that lets `WaitFor` tell the two apart.
+    function Finished () : Boolean;
+    begin
+        if this.Co = nil then Exit False;
+
+        Exit this.Co.Done;
+    end
+
+    /// Asks this thread to stop, by setting `Terminated`.
+    ///
+    /// It returns at once and ends nothing by itself: a body that polls
+    /// `Terminated` finishes tidily on its own turn, which is the whole of Free
+    /// Pascal's bargain and is why the flag is readable. A body that never
+    /// polls is ended by `WaitFor`, which closes it so that the cleanups still
+    /// run.
+    ///
+    /// # Examples
+    /// `A Terminated Thread Sees The Flag And Stops`
+    procedure Terminate ();
+    begin
+        this.Terminated := True;
+    end
+
+    /// Waits for this thread to finish, and raises whatever ended it.
+    ///
+    /// Called from the main program it turns the carrier, so the other threads
+    /// run while it waits; called from inside a thread it gives way instead.
+    /// Either way, if `Execute` ended by raising then that value is raised here
+    /// -- which is the only place it surfaces, one thread's failure not being
+    /// allowed to stop the rest.
+    ///
+    /// A terminated thread is given one turn to notice the flag. A body that
+    /// finishes on that turn is never closed; one that gives way again is not
+    /// going to cooperate, so it is closed -- every `finally` between its
+    /// `Yield` and its body runs and any section it holds is released. That is
+    /// the one place this unit closes a coroutine, and it is what keeps a lock
+    /// from outliving its thread. So tidy up without waiting after noticing
+    /// `Terminated`: a cleanup that gives way is a cleanup that gets cut off.
+    ///
+    /// # Raises
+    /// If this thread was never started, if a thread waits for itself,
+    /// if nothing is left that could let it finish, or whatever `Execute`
+    /// raised.
+    ///
+    /// # Examples
+    /// `WaitFor Raises What Ended Execute`
+    procedure WaitFor ();
+    begin
+        if this.Co = nil then raise 'Thread.WaitFor: this thread was never started.';
+        if Active = this then raise 'Thread.WaitFor: a thread cannot wait for itself.';
+
+        if OnThread () then
+        begin
+            while not this.Finished () do Yield ();
+        end
+        else
+        begin
+            while not this.Finished () do
+            begin
+                RunDeferred ();
+
+                if this.Terminated then
+                begin
+                    // Its chance to notice the flag. A body that gives way
+                    // again rather than finishing is not going to take it, so
+                    // it is closed here and its cleanups run on the way out.
+                    // `Turn` already answers which of the two happened.
+                    if Turn (this) then EndNow (this);
+                end
+                else if not StepOnce () then
+                begin
+                    if Sleeping () then Nap (1);
+                    else raise 'Thread.WaitFor: nothing is left that could let this thread finish.';
+                end
+            end
+        end
+
+        if this.Failed then raise this.Failure;
+    end
+
+    /// Runs Body on the carrier that owns the main program, and waits for it.
+    ///
+    /// With one carrier that means running it here and now, which is the
+    /// correct semantics rather than a stand-in: the call is where the body
+    /// runs and the body has run when the call returns. At level 3 it becomes
+    /// "hand it to the main carrier and wait", and a program written against
+    /// this does not change.
+    ///
+    /// # Examples
+    /// `Queue Defers And Synchronize Does Not`
+    procedure Synchronize (Body : Any);
+    begin
+        Body ();
+    end
+
+    /// Hands Body to the main carrier and returns at once, without waiting.
+    ///
+    /// The asynchronous counterpart of `Synchronize`, and not an alias for it:
+    /// a queued body has not run when this returns and has run by the caller's
+    /// next turn. Reach for it where blocking would throw away the parallelism
+    /// the thread exists for -- building a thing on a thread and handing the
+    /// result over, rather than waiting to be told it arrived.
+    ///
+    /// # Examples
+    /// `Queue Defers And Synchronize Does Not`
+    procedure Queue (Body : Any);
+    begin
+        Deferred.Add (Body);
+    end
+end
+
+/// A thread whose `Execute` calls a callable handed to it.
+///
+/// What `Spawn` makes, so that the common case needs no subclass of its own.
+private class BodyThread (Thread);
+var
+    Body : Any;
+
+begin
+    constructor Init (Body : Any);
+    begin
+        super.Init ();
+
+        this.Body := Body;
+    end
+
+    procedure Execute ();
+    begin
+        this.Body ();
+    end
+end
+
+// ------------------------------------------------------------ the free verbs
+
+/// A started thread over Body, for the case that needs no subclass.
+///
+/// Nothing of Body runs until the carrier turns, exactly as with `Start`.
+///
+/// # Examples
+/// `Spawn Starts A Thread Over A Plain Callable`
+///
+/// # Since
+/// 0.7.0
+function Spawn (Body : Any) : Thread;
+begin
+    var T := BodyThread (Body);
+
+    T.Start ();
+
+    Exit T;
+end
+
+/// Waits for Millis, giving way if this execution can and napping if it cannot.
+///
+/// Inside a thread this is what to call and `graph.Delay` or `crt.Delay` is
+/// what to avoid, because those block the carrier and stop every other thread.
+/// Inside one, nothing is blocked: the thread records when it wants to be back
+/// and gives way, and the scheduler does not resume it before then.
+///
+/// From the main program, with no resumer, it is an ordinary sleep.
+///
+/// `Sleep (0)` gives way once inside a thread, which is how to offer a turn
+/// without waiting for a clock, and does nothing at all on the main carrier.
+/// A negative count is read as zero.
+///
+/// # Safety
+/// Inside a coroutine that a `for ... in` walks, each give-way is an iteration
+/// of that loop carrying `nil`, so the wait finishes at the consumer's pace
+/// rather than the clock's.
+///
+/// # Examples
+/// `Sleep In One Thread Does Not Stop The Others`
+///
+/// # Since
+/// 0.7.0
+procedure Sleep (Millis : Integer);
+begin
+    var Ms := Millis;
+
+    if Ms < 0 then Ms := 0;
+
+    var Until := clock () + Ms / 1000.0;
+
+    if OnThread () then
+    begin
+        // Tell the scheduler when to come back, so the wait costs one turn
+        // rather than a turn for every pass of somebody else's loop.
+        Active.WakeAt := Until;
+
+        Yield ();
+
+        // Another resumer -- a `for ... in`, or somebody else's loop -- is not
+        // obliged to honour WakeAt, so the clock has the last word.
+        while clock () < Until do Yield ();
+
+        Active.WakeAt := 0.0;
+    end
+    else if Yield () then
+    begin
+        while clock () < Until do Yield ();
+    end
+    else if Ms > 0 then Nap (Ms);
+end
+
+/// Gives every runnable thread turns until Deadline, a `clock ()` value.
+///
+/// Answers whether any thread still has work, so a frame loop reads
+/// `while RunThreads (clock () + 0.016) do Present ();` and a program that
+/// wants everything finished reads `while RunThreads (clock () + 1.0) do begin end`.
+/// The deadline is absolute seconds because `clock ()` answers seconds, which
+/// makes a budget an addition rather than a conversion.
+///
+/// Bodies handed over by `Queue` run here, on this carrier, before the threads
+/// get their turns.
+///
+/// Where every thread is sleeping the carrier naps a millisecond rather than
+/// spinning, so a program waiting on timers does not burn a core. Finished
+/// threads are forgotten on the way out.
+///
+/// # Examples
+/// `RunThreads Gives Each Runnable Thread A Turn Until The Deadline`
+///
+/// # Since
+/// 0.7.0
+function RunThreads (Deadline : Double) : Boolean;
+begin
+    while True do
+    begin
+        RunDeferred ();
+
+        if not StepOnce () then
+        begin
+            if not Pending () then break;
+
+            if clock () >= Deadline then break;
+
+            if Sleeping () then Nap (1);
+            else break;
+        end
+
+        if clock () >= Deadline then break;
+    end
+
+    Forget ();
+
+    Exit Pending ();
+end
+
+// ---------------------------------------------------------------- waiting on
+
+/// A lock one execution holds at a time, re-entrant for the holder.
+///
+/// With one carrier a section is not about memory but about a sequence: it
+/// keeps a second thread out of a stretch of work that gives way in the middle
+/// of it, which is where a half-finished change would otherwise be seen.
+///
+/// Put `Leave` in a `finally`. A thread suspended inside a section that is
+/// then closed releases it only because the cleanup runs, and a section held
+/// by a thread that no longer exists stops the carrier for good.
+///
+/// # Examples
+/// `A Section Held Across A Yield Keeps A Second Thread Out`
+///
+/// # Since
+/// 0.7.0
+class CriticalSection;
+var
+    /// Whether anybody holds it, which `Holder` alone cannot say -- the main
+    /// carrier's `Active` is `nil`, and so is a free section's holder.
+    Held : Boolean;
+
+    /// The execution holding it: a `Thread`, or `nil` for the main program.
+    Holder : Any;
+
+    /// How many times the holder has entered without leaving.
+    Depth : Integer;
+
+begin
+    constructor Init ();
+    begin
+        this.Held := False;
+        this.Holder := nil;
+        this.Depth := 0;
+    end
+
+    /// Whether this execution is the one holding it.
+    function Mine () : Boolean;
+    begin
+        Exit this.Held and (this.Holder = Active);
+    end
+
+    /// Takes the section if it is free or already this execution's.
+    ///
+    /// Answers whether it was taken, and never waits -- which is what makes it
+    /// the one to use where there is other work to get on with.
+    ///
+    /// # Examples
+    /// `TryEnter Answers False Rather Than Waiting`
+    function TryEnter () : Boolean;
+    begin
+        if this.Mine () then
+        begin
+            this.Depth := this.Depth + 1;
+
+            Exit True;
+        end
+
+        if this.Held then Exit False;
+
+        this.Held := True;
+        this.Holder := Active;
+        this.Depth := 1;
+
+        Exit True;
+    end
+
+    /// Takes the section, giving way until it is free.
+    ///
+    /// # Raises
+    /// If the section is held and this execution cannot give way, since then
+    /// nothing could ever release it.
+    ///
+    /// # Examples
+    /// `A Section Held Across A Yield Keeps A Second Thread Out`
+    procedure Enter ();
+    begin
+        while not this.TryEnter () do
+            if not Yield () then
+                raise 'CriticalSection.Enter: the section is held and this execution cannot give way.';
+    end
+
+    /// Releases one level of the section.
+    ///
+    /// # Raises
+    /// If this execution does not hold it.
+    ///
+    /// # Examples
+    /// `Leaving A Section Not Held Is Refused`
+    procedure Leave ();
+    begin
+        if not this.Mine () then
+            raise 'CriticalSection.Leave: this execution does not hold the section.';
+
+        this.Depth := this.Depth - 1;
+
+        if this.Depth = 0 then
+        begin
+            this.Held := False;
+            this.Holder := nil;
+        end
+    end
+end
+
+/// A manual-reset gate threads wait at until something opens it.
+///
+/// `Gate` rather than `Latch` because it closes again: a latch is one-way in
+/// every other language's vocabulary, where this one opens, shuts and opens
+/// again. And rather than `Event` because `graph` and `crt` each declare a
+/// class of that name already and consumers write it.
+///
+/// # Examples
+/// `A Gate Reset While A Thread Waits Does Not Lose The Wakeup`
+///
+/// # Since
+/// 0.7.0
+class Gate;
+var
+    /// Whether the gate stands open.
+    Open : Boolean;
+
+    /// How many times it has been signalled, counting up and never reset.
+    ///
+    /// This is what makes a wakeup impossible to lose. A waiter that compared
+    /// only `Open` would miss a `Signal` undone by a `Reset` before its next
+    /// turn and wait for a second one that may never come, which is where every
+    /// hand-rolled gate goes wrong.
+    Signals : Integer;
+
+begin
+    constructor Init ();
+    begin
+        this.Open := False;
+        this.Signals := 0;
+    end
+
+    /// Opens the gate and counts the signal.
+    procedure Signal ();
+    begin
+        this.Open := True;
+        this.Signals := this.Signals + 1;
+    end
+
+    /// Shuts the gate, without undoing a signal anybody is already waiting on.
+    procedure Reset ();
+    begin
+        this.Open := False;
+    end
+
+    /// Waits up to Millis for the gate, answering whether it was let through.
+    ///
+    /// A signal that happens while this waits lets it through even if a `Reset`
+    /// has shut the gate again by the time it next gets a turn.
+    ///
+    /// # Examples
+    /// `A Gate Reset While A Thread Waits Does Not Lose The Wakeup`
+    function WaitFor (Millis : Integer) : Boolean;
+    begin
+        if this.Open then Exit True;
+
+        var Seen := this.Signals;
+        var Until := clock () + Millis / 1000.0;
+
+        while True do
+        begin
+            if this.Open then Exit True;
+            if this.Signals <> Seen then Exit True;
+            if clock () >= Until then Exit False;
+
+            if not Yield () then Nap (1);
+        end
+
+        Exit False;
+    end
+end
+
+// --------------------------------------------------------------------- tests
+
+/// The acceptance criterion, and it runs first because the rest do not matter
+/// if it fails.
+///
+/// A thread works to a budget and gives way from three frames down a call tree
+/// that knows nothing about threads: `GiveWay` carries no state, and `Cell`,
+/// `Row` and `World` carry nothing but their own locals. That is what separates
+/// a coroutine from a generator and it is the whole reason level 1 exists --
+/// the code it replaces keeps nineteen fields of resume state by hand.
+///
+/// `RunThreads (clock ())` gives exactly one turn per call, since the deadline
+/// has already passed by the time the first pass ends. So the count is exact
+/// rather than timing-dependent, and it comes to the number of give-ways: 64
+/// cells, 8 rows and 1 world. The turn after the last give-way carries the body
+/// to its end and answers that no work is left, so the loop does not count it.
+///
+/// 224407 and 64 are worked out by hand and not read back from a run:
+/// row Y sums (1000X + Y) over eight X and adds Y + 7, so it is 28007 + 9Y,
+/// and the world sums that over eight Y and adds 99.
+test 'A Thread Gives Way From Deep In A Call Tree And Resumes Where It Stopped';
+begin
+    Quiesce ();
+
+    var Visited := 0;
+    var Depths := '';
+    var Answer := 0;
+
+    procedure GiveWay (Where : String);
+    begin
+        Depths := Depths + Where + ' ';
+
+        Sleep (0);
+    end
+
+    function Cell (X : Integer, Y : Integer) : Integer;
+    begin
+        var Mine := X * 1000 + Y;
+
+        GiveWay ('cell');
+
+        Visited := Visited + 1;
+
+        Exit Mine;
+    end
+
+    function Row (Y : Integer) : Integer;
+    begin
+        var Sum := 0;
+        var Mine := Y + 7;
+
+        for var X := 0; X < 8; X := X + 1 do
+            Sum := Sum + Cell (X, Y);
+
+        GiveWay ('row');
+
+        Exit Sum + Mine;
+    end
+
+    function World () : Integer;
+    begin
+        var Total := 0;
+        var Mine := 99;
+
+        for var Y := 0; Y < 8; Y := Y + 1 do
+            Total := Total + Row (Y);
+
+        GiveWay ('world');
+
+        Exit Total + Mine;
+    end
+
+    procedure Body ();
+    begin
+        Answer := World ();
+    end
+
+    var T := Spawn (Body);
+    var Turns := 0;
+
+    while RunThreads (clock ()) do Turns := Turns + 1;
+
+    AssertEqual (64, Visited);
+    AssertEqual (224407, Answer);
+    AssertEqual (73, Turns);
+    AssertTrue (T.Finished ());
+    AssertTrue (Pos (Depths, 'cell') >= 0);
+    AssertTrue (Pos (Depths, 'row') >= 0);
+    AssertTrue (Pos (Depths, 'world') >= 0);
+end
+
+/// The same work, sliced two ways, and the slicing may not change the answer.
+///
+/// This is what makes the test above a measurement rather than a coincidence.
+/// Run in one turn the arithmetic is the same as run in seventy-four, so the
+/// result is invariant under the suspension cadence -- and that invariance is
+/// exactly what a generator cannot give, because a generator cannot suspend
+/// below the frame it yields from at all.
+test 'The Same Work Finishes The Same However Finely It Is Sliced';
+begin
+    Quiesce ();
+
+    var Answer := 0;
+    var Visited := 0;
+
+    procedure Deep (N : Integer);
+    begin
+        if N > 0 then
+        begin
+            var Mine := N * 11;
+
+            Sleep (0);
+
+            Deep (N - 1);
+
+            Visited := Visited + 1;
+            Answer := Answer + Mine;
+        end
+    end
+
+    procedure Body ();
+    begin
+        Deep (20);
+    end
+
+    // One turn at a time.
+    Spawn (Body);
+
+    var Fine := 0;
+
+    while RunThreads (clock ()) do Fine := Fine + 1;
+
+    var FirstAnswer := Answer;
+    var FirstVisited := Visited;
+
+    // The whole thing in as few turns as the carrier needs.
+    Quiesce ();
+
+    Answer := 0;
+    Visited := 0;
+
+    Spawn (Body);
+
+    var Coarse := 0;
+
+    while RunThreads (clock () + 1.0) do Coarse := Coarse + 1;
+
+    AssertEqual (FirstAnswer, Answer);
+    AssertEqual (FirstVisited, Visited);
+    AssertEqual (20, Visited);
+    AssertEqual (2310, Answer);
+    AssertTrue (Fine > Coarse);
+end
+
+/// The first thing the core asked for by name: the unwind, through a real lock.
+///
+/// The failure mode is a section held forever by a thread that no longer
+/// exists, which is quiet until the whole carrier stops. This body takes the
+/// lock and then never polls `Terminated`, so `WaitFor` closes it -- and the
+/// `finally` is the only reason the lock comes back.
+test 'Closing A Terminated Thread Releases The Section It Holds';
+begin
+    Quiesce ();
+
+    var Lock := CriticalSection ();
+    var Log := '';
+
+    procedure Body ();
+    begin
+        Lock.Enter ();
+
+        try
+            // Never looks at Terminated, which is the point.
+            while True do Sleep (0);
+        finally
+            Log := Log + 'left ';
+
+            Lock.Leave ();
+        end
+    end
+
+    var T := Spawn (Body);
+
+    RunThreads (clock ());
+
+    AssertTrue (Lock.Held);
+    AssertTrue (not Lock.Mine ());
+    AssertEqual (1, Lock.Depth);
+    AssertEqual ('', Log);
+
+    T.Terminate ();
+    T.WaitFor ();
+
+    AssertTrue (T.Finished ());
+    AssertEqual ('left ', Log);
+    AssertTrue (not Lock.Held);
+    AssertEqual (0, Lock.Depth);
+    AssertTrue (not T.Failed);
+end
+
+/// The second thing the core asked for: one waiting verb, reached both ways.
+///
+/// `Sleep` is called from the main program and from inside a thread in one run
+/// of one program, which is the case a global "is there a scheduler" predicate
+/// answers wrongly for one of the two. From the main carrier it naps; from a
+/// thread it gives way, which shows as the thread being unfinished after a turn
+/// it spent entirely inside `Sleep`.
+test 'Sleep Naps On The Main Carrier And Gives Way In A Thread';
+begin
+    Quiesce ();
+
+    var Before := clock ();
+
+    Sleep (20);
+
+    var MainTook := clock () - Before;
+
+    AssertTrue (MainTook >= 0.015);
+
+    procedure Body ();
+    begin
+        Sleep (5);
+    end
+
+    var T := Spawn (Body);
+
+    // One turn, spent inside Sleep: it gave way rather than napping.
+    AssertTrue (RunThreads (clock ()));
+    AssertTrue (not T.Finished ());
+    AssertTrue (T.WakeAt > 0.0);
+
+    T.WaitFor ();
+
+    AssertTrue (T.Finished ());
+    AssertEqual (0.0, T.WakeAt);
+end
+
+/// One of the six the design owed: a thread per item, each seeing its own.
+///
+/// This is what the `for ... in` variable rule is for. Every pass declares its
+/// own `Item`, so the three bodies close over three variables rather than one
+/// -- and the `Sleep (0)` matters, because it makes all three bodies start
+/// before any of them reads its item. A single shared variable would have
+/// every thread see the last one.
+test 'A Thread Per List Item Sees Its Own';
+begin
+    Quiesce ();
+
+    var Seen := '';
+
+    for var Item in ['alpha', 'beta', 'gamma'] do
+    begin
+        procedure Body ();
+        begin
+            Sleep (0);
+
+            Seen := Seen + Item + ' ';
+        end
+
+        Spawn (Body);
+    end
+
+    while RunThreads (clock () + 1.0) do begin end
+
+    AssertEqual ('alpha beta gamma ', Seen);
+end
+
+/// One of the six: a section held across a give-way keeps a second thread out.
+///
+/// The first thread gives way in the middle of the section, which is the only
+/// moment a second one could get in. Without the lock the log would read
+/// `A-in B-in A-out`.
+test 'A Section Held Across A Yield Keeps A Second Thread Out';
+begin
+    Quiesce ();
+
+    var Lock := CriticalSection ();
+    var Log := '';
+
+    procedure First ();
+    begin
+        Lock.Enter ();
+
+        try
+            Log := Log + 'A-in ';
+
+            Sleep (0);
+
+            Log := Log + 'A-out ';
+        finally
+            Lock.Leave ();
+        end
+    end
+
+    procedure Second ();
+    begin
+        Lock.Enter ();
+
+        try
+            Log := Log + 'B-in ';
+        finally
+            Lock.Leave ();
+        end
+    end
+
+    Spawn (First);
+    Spawn (Second);
+
+    while RunThreads (clock () + 1.0) do begin end
+
+    AssertEqual ('A-in A-out B-in ', Log);
+    AssertTrue (not Lock.Held);
+end
+
+/// One of the six: `WaitFor` raises whatever ended `Execute`.
+///
+/// A thread's failure is recorded rather than allowed to leave the carrier,
+/// because one thread failing must not stop the others. `WaitFor` is where
+/// somebody asks, and it raises the value the body raised and not a wrapper
+/// around it.
+test 'WaitFor Raises What Ended Execute';
+begin
+    Quiesce ();
+
+    var Caught := '';
+    var Completed := False;
+
+    procedure Body ();
+    begin
+        Sleep (0);
+
+        raise 'the thread died';
+    end
+
+    var T := Spawn (Body);
+
+    try
+        T.WaitFor ();
+
+        Completed := True;
+    except
+        on Why : String do Caught := Why;
+    end
+
+    AssertTrue (not Completed);
+    AssertEqual ('the thread died', Caught);
+    AssertTrue (T.Finished ());
+    AssertTrue (T.Failed);
+end
+
+/// The same, with a value that is not a String, since `raise` carries any.
+test 'WaitFor Raises A Class The Body Raised, Not A Wrapper Round It';
+begin
+    Quiesce ();
+
+    class Trouble;
+    var
+        Why : String;
+
+    begin
+        constructor Init (Why : String);
+        begin
+            this.Why := Why;
+        end
+    end
+
+    var Caught := '';
+
+    procedure Body ();
+    begin
+        raise Trouble ('a class went out');
+    end
+
+    var T := Spawn (Body);
+
+    try
+        T.WaitFor ();
+    except
+        on Bad : Trouble do Caught := Bad.Why;
+    end
+
+    AssertEqual ('a class went out', Caught);
+end
+
+/// One of the six: a sleeping thread does not stop the others.
+///
+/// `SeenBySleeper` is the assertion that matters: the busy thread had made
+/// progress by the time the sleeper woke, so the sleep was a give-way and not
+/// a nap on the carrier. A `Sleep` that blocked in C would answer zero here.
+test 'Sleep In One Thread Does Not Stop The Others';
+begin
+    Quiesce ();
+
+    var Ticks := 0;
+    var SeenBySleeper := -1;
+
+    procedure Sleeper ();
+    begin
+        Sleep (15);
+
+        SeenBySleeper := Ticks;
+    end
+
+    procedure Busy ();
+    begin
+        for var I := 0; I < 40; I := I + 1 do
+        begin
+            Ticks := Ticks + 1;
+
+            Sleep (0);
+        end
+    end
+
+    Spawn (Sleeper);
+    Spawn (Busy);
+
+    while RunThreads (clock () + 1.0) do begin end
+
+    AssertEqual (40, Ticks);
+    AssertTrue (SeenBySleeper > 0);
+end
+
+/// One of the six, and the one where every hand-rolled gate goes wrong.
+///
+/// The gate is signalled and shut again before the waiter gets another turn. A
+/// waiter that compared only `Open` would see it closed, conclude nothing had
+/// happened, and wait for a second signal that never comes. The count is what
+/// makes the wakeup impossible to lose.
+test 'A Gate Reset While A Thread Waits Does Not Lose The Wakeup';
+begin
+    Quiesce ();
+
+    var G := Gate ();
+    var Through := False;
+
+    procedure Waiter ();
+    begin
+        Through := G.WaitFor (2000);
+    end
+
+    var T := Spawn (Waiter);
+
+    RunThreads (clock ());
+
+    AssertTrue (not T.Finished ());
+
+    G.Signal ();
+    G.Reset ();
+
+    AssertTrue (not G.Open);
+
+    T.WaitFor ();
+
+    AssertTrue (Through);
+end
+
+/// One of the six: `Queue` defers and `Synchronize` does not.
+///
+/// The pair's whole difference on one carrier, and the test that stops `Queue`
+/// being written as an alias for `Synchronize`. The thread counts the log's
+/// length at three moments: after `Synchronize` the body has run, after `Queue`
+/// it has not, and by the thread's next turn it has.
+test 'Queue Defers And Synchronize Does Not';
+begin
+    Quiesce ();
+
+    var Log : Any := [];
+
+    procedure Immediate ();
+    begin
+        Log.Add ('sync');
+    end
+
+    procedure Later ();
+    begin
+        Log.Add ('queued');
+    end
+
+    class Worker (Thread);
+    var
+        Log : Any;
+        A : Any;
+        B : Any;
+        AfterSync : Integer;
+        AfterQueue : Integer;
+        NextTurn : Integer;
+
+    begin
+        constructor Init (Log : Any, A : Any, B : Any);
+        begin
+            super.Init ();
+
+            this.Log := Log;
+            this.A := A;
+            this.B := B;
+            this.AfterSync := -1;
+            this.AfterQueue := -1;
+            this.NextTurn := -1;
+        end
+
+        procedure Execute ();
+        begin
+            this.Synchronize (this.A);
+
+            this.AfterSync := this.Log.Length;
+
+            this.Queue (this.B);
+
+            this.AfterQueue := this.Log.Length;
+
+            Sleep (0);
+
+            this.NextTurn := this.Log.Length;
+        end
+    end
+
+    var T := Worker (Log, Immediate, Later);
+
+    T.Start ();
+
+    while RunThreads (clock () + 1.0) do begin end
+
+    AssertEqual (1, T.AfterSync);
+    AssertEqual (1, T.AfterQueue);
+    AssertEqual (2, T.NextTurn);
+    AssertEqual ('sync', Log[0]);
+    AssertEqual ('queued', Log[1]);
+end
+
+/// `Execute` is the member a subclass overrides, and the override is what runs.
+test 'A Thread Runs Its Own Execute And Not The Base One';
+begin
+    Quiesce ();
+
+    class Counter (Thread);
+    var
+        Seen : Integer;
+
+    begin
+        constructor Init ();
+        begin
+            super.Init ();
+
+            this.Seen := 0;
+        end
+
+        procedure Execute ();
+        begin
+            for var I := 0; I < 3; I := I + 1 do
+            begin
+                this.Seen := this.Seen + 1;
+
+                Sleep (0);
+            end
+        end
+    end
+
+    var T := Counter ();
+
+    T.Start ();
+
+    while RunThreads (clock () + 1.0) do begin end
+
+    AssertEqual (3, T.Seen);
+    AssertTrue (T.Finished ());
+    AssertTrue (not T.Failed);
+end
+
+/// The base `Execute` refuses, rather than running an empty body and reporting
+/// success -- the same rule that makes `AppendFile.Seek` a refusal.
+test 'The Base Execute Refuses Rather Than Doing Nothing';
+begin
+    Quiesce ();
+
+    var T := Thread ();
+
+    T.Start ();
+
+    var Caught := '';
+
+    try
+        T.WaitFor ();
+    except
+        on Why : String do Caught := Why;
+    end
+
+    AssertTrue (Pos (Caught, 'must be overridden') >= 0);
+end
+
+/// Nothing runs at `Start`, there being no thread of the operating system's to
+/// run it behind the program's back.
+test 'A Started Thread Does Not Run Until The Carrier Turns';
+begin
+    Quiesce ();
+
+    var Ran := False;
+
+    procedure Body ();
+    begin
+        Ran := True;
+    end
+
+    var T := Spawn (Body);
+
+    AssertTrue (not Ran);
+    AssertTrue (not T.Finished ());
+
+    RunThreads (clock ());
+
+    AssertTrue (Ran);
+    AssertTrue (T.Finished ());
+end
+
+/// Starting twice would make a second coroutine and lose the first.
+test 'Starting A Thread Twice Is Refused';
+begin
+    Quiesce ();
+
+    procedure Body ();
+    begin
+        Sleep (0);
+    end
+
+    var T := Spawn (Body);
+    var Refused := False;
+
+    try
+        T.Start ();
+    except
+        on Why : String do Refused := True;
+    end
+
+    AssertTrue (Refused);
+end
+
+/// A thread never started has not finished, which is what lets `WaitFor` tell
+/// "not started" from "already over".
+test 'Finished Is False Before A Thread Has Been Started';
+begin
+    Quiesce ();
+
+    class Quiet (Thread);
+    begin
+        procedure Execute ();
+        begin
+            Sleep (0);
+        end
+    end
+
+    var T := Quiet ();
+
+    AssertTrue (not T.Finished ());
+
+    T.Start ();
+
+    AssertTrue (not T.Finished ());
+
+    T.WaitFor ();
+
+    AssertTrue (T.Finished ());
+end
+
+/// `Terminated` is a flag a body polls, and a body that polls it finishes on
+/// its own rather than being closed.
+///
+/// `Tidy` is the proof: it is set after the loop, so only a normal return
+/// reaches it. A closed thread's unwind would skip it.
+test 'A Terminated Thread Sees The Flag And Stops';
+begin
+    Quiesce ();
+
+    class Poller (Thread);
+    var
+        Loops : Integer;
+        Tidy : Boolean;
+
+    begin
+        constructor Init ();
+        begin
+            super.Init ();
+
+            this.Loops := 0;
+            this.Tidy := False;
+        end
+
+        procedure Execute ();
+        begin
+            while not this.Terminated do
+            begin
+                this.Loops := this.Loops + 1;
+
+                Sleep (0);
+            end
+
+            this.Tidy := True;
+        end
+    end
+
+    var T := Poller ();
+
+    T.Start ();
+
+    RunThreads (clock ());
+    RunThreads (clock ());
+
+    AssertTrue (T.Loops >= 2);
+    AssertTrue (not T.Terminated);
+
+    T.Terminate ();
+
+    AssertTrue (T.Terminated);
+
+    T.WaitFor ();
+
+    AssertTrue (T.Finished ());
+    AssertTrue (T.Tidy);
+    AssertTrue (not T.Failed);
+end
+
+/// A cleanup may raise during the close, and that raise replaces it [STM-025].
+/// It is the thread's failure, so `WaitFor` reports it.
+test 'A Cleanup That Raises While Being Terminated Is Reported';
+begin
+    Quiesce ();
+
+    procedure Body ();
+    begin
+        try
+            while True do Sleep (0);
+        finally
+            raise 'the cleanup objected';
+        end
+    end
+
+    var T := Spawn (Body);
+
+    RunThreads (clock ());
+
+    T.Terminate ();
+
+    var Caught := '';
+
+    try
+        T.WaitFor ();
+    except
+        on Why : String do Caught := Why;
+    end
+
+    AssertEqual ('the cleanup objected', Caught);
+    AssertTrue (T.Finished ());
+end
+
+/// `WaitFor` is refused on a thread that was never started, which would
+/// otherwise wait for something that can never happen.
+test 'WaitFor Is Refused On A Thread Never Started';
+begin
+    Quiesce ();
+
+    var T := Thread ();
+    var Refused := False;
+
+    try
+        T.WaitFor ();
+    except
+        on Why : String do Refused := True;
+    end
+
+    AssertTrue (Refused);
+end
+
+/// A thread waiting for itself is the one deadlock that can be named exactly.
+test 'A Thread Cannot Wait For Itself';
+begin
+    Quiesce ();
+
+    class Selfish (Thread);
+    var
+        Caught : String;
+
+    begin
+        constructor Init ();
+        begin
+            super.Init ();
+
+            this.Caught := '';
+        end
+
+        procedure Execute ();
+        begin
+            try
+                this.WaitFor ();
+            except
+                on Why : String do this.Caught := Why;
+            end
+        end
+    end
+
+    var T := Selfish ();
+
+    T.Start ();
+
+    while RunThreads (clock () + 1.0) do begin end
+
+    AssertTrue (Pos (T.Caught, 'cannot wait for itself') >= 0);
+end
+
+/// From inside a thread `WaitFor` gives way rather than turning the carrier,
+/// so the thread waited on actually gets its turns.
+test 'WaitFor Inside A Thread Gives Way Rather Than Turning The Carrier';
+begin
+    Quiesce ();
+
+    var Order := '';
+
+    procedure Child ();
+    begin
+        Sleep (0);
+        Sleep (0);
+
+        Order := Order + 'child ';
+    end
+
+    var C := Spawn (Child);
+
+    procedure Parent ();
+    begin
+        C.WaitFor ();
+
+        Order := Order + 'parent ';
+    end
+
+    Spawn (Parent);
+
+    while RunThreads (clock () + 1.0) do begin end
+
+    AssertEqual ('child parent ', Order);
+end
+
+/// One thread failing does not stop the others, which is why a failure is
+/// recorded against the thread rather than allowed to leave the carrier.
+test 'A Thread That Raises Does Not Stop The Others';
+begin
+    Quiesce ();
+
+    var Ticks := 0;
+
+    procedure Bad ();
+    begin
+        Sleep (0);
+
+        raise 'this one gave up';
+    end
+
+    procedure Good ();
+    begin
+        for var I := 0; I < 10; I := I + 1 do
+        begin
+            Ticks := Ticks + 1;
+
+            Sleep (0);
+        end
+    end
+
+    var B := Spawn (Bad);
+    var G := Spawn (Good);
+
+    while RunThreads (clock () + 1.0) do begin end
+
+    AssertEqual (10, Ticks);
+    AssertTrue (G.Finished ());
+    AssertTrue (not G.Failed);
+    AssertTrue (B.Failed);
+end
+
+/// `Spawn` is the no-subclass case, and what it answers is an ordinary started
+/// `Thread`.
+test 'Spawn Starts A Thread Over A Plain Callable';
+begin
+    Quiesce ();
+
+    var Ran := 0;
+
+    procedure Body ();
+    begin
+        Ran := Ran + 1;
+    end
+
+    var T := Spawn (Body);
+
+    AssertTrue (T is Thread);
+    AssertTrue (T.Co <> nil);
+    AssertEqual (0, Ran);
+
+    T.WaitFor ();
+
+    AssertEqual (1, Ran);
+    AssertTrue (T.Finished ());
+end
+
+/// `RunThreads` answers whether any thread still has work, which is what makes
+/// `while RunThreads (...) do` the frame loop.
+test 'RunThreads Answers Whether Work Is Left';
+begin
+    Quiesce ();
+
+    procedure Body ();
+    begin
+        Sleep (0);
+    end
+
+    Spawn (Body);
+
+    AssertTrue (RunThreads (clock ()));
+    AssertTrue (not RunThreads (clock ()));
+    AssertTrue (not RunThreads (clock ()));
+end
+
+/// Each runnable thread gets one turn a pass, so neither starves the other.
+test 'RunThreads Gives Each Runnable Thread A Turn Until The Deadline';
+begin
+    Quiesce ();
+
+    var A := 0;
+    var B := 0;
+
+    procedure One ();
+    begin
+        for var I := 0; I < 5; I := I + 1 do
+        begin
+            A := A + 1;
+
+            Sleep (0);
+        end
+    end
+
+    procedure Two ();
+    begin
+        for var I := 0; I < 5; I := I + 1 do
+        begin
+            B := B + 1;
+
+            Sleep (0);
+        end
+    end
+
+    Spawn (One);
+    Spawn (Two);
+
+    RunThreads (clock ());
+
+    AssertEqual (1, A);
+    AssertEqual (1, B);
+
+    while RunThreads (clock () + 1.0) do begin end
+
+    AssertEqual (5, A);
+    AssertEqual (5, B);
+end
+
+/// `TryEnter` never waits, which is what makes it the one to use where there is
+/// other work to get on with.
+test 'TryEnter Answers False Rather Than Waiting';
+begin
+    Quiesce ();
+
+    var Lock := CriticalSection ();
+
+    procedure Holder ();
+    begin
+        Lock.Enter ();
+
+        while True do Sleep (0);
+    end
+
+    var T := Spawn (Holder);
+
+    RunThreads (clock ());
+
+    AssertTrue (Lock.Held);
+    AssertTrue (not Lock.TryEnter ());
+
+    T.Terminate ();
+    T.WaitFor ();
+end
+
+/// A section is re-entrant for the execution already holding it, and comes free
+/// only when the last level is left.
+test 'A Section Is Re-entrant For Its Holder';
+begin
+    Quiesce ();
+
+    var Lock := CriticalSection ();
+
+    Lock.Enter ();
+
+    AssertEqual (1, Lock.Depth);
+    AssertTrue (Lock.Mine ());
+
+    Lock.Enter ();
+
+    AssertEqual (2, Lock.Depth);
+    AssertTrue (Lock.TryEnter ());
+    AssertEqual (3, Lock.Depth);
+
+    Lock.Leave ();
+    Lock.Leave ();
+
+    AssertTrue (Lock.Held);
+
+    Lock.Leave ();
+
+    AssertTrue (not Lock.Held);
+    AssertTrue (not Lock.Mine ());
+end
+
+/// Leaving a section this execution does not hold is refused rather than
+/// ignored, since ignoring it would free somebody else's lock.
+test 'Leaving A Section Not Held Is Refused';
+begin
+    Quiesce ();
+
+    var Lock := CriticalSection ();
+    var Refused := False;
+
+    try
+        Lock.Leave ();
+    except
+        on Why : String do Refused := True;
+    end
+
+    AssertTrue (Refused);
+end
+
+/// `Enter` from the main program, on a section a thread holds, is refused:
+/// the main carrier cannot give way, so nothing could ever release it.
+test 'Enter Is Refused Where Nothing Could Release The Section';
+begin
+    Quiesce ();
+
+    var Lock := CriticalSection ();
+
+    procedure Holder ();
+    begin
+        Lock.Enter ();
+
+        while True do Sleep (0);
+    end
+
+    var T := Spawn (Holder);
+
+    RunThreads (clock ());
+
+    AssertTrue (Lock.Held);
+
+    var Refused := False;
+
+    try
+        Lock.Enter ();
+    except
+        on Why : String do Refused := True;
+    end
+
+    AssertTrue (Refused);
+
+    T.Terminate ();
+    T.WaitFor ();
+end
+
+/// An open gate lets everything through until it is reset.
+test 'A Gate Lets Everything Through While It Stands Open';
+begin
+    Quiesce ();
+
+    var G := Gate ();
+
+    AssertTrue (not G.Open);
+
+    G.Signal ();
+
+    AssertTrue (G.Open);
+    AssertTrue (G.WaitFor (0));
+    AssertTrue (G.WaitFor (0));
+
+    G.Reset ();
+
+    AssertTrue (not G.Open);
+    AssertTrue (not G.WaitFor (0));
+end
+
+/// A gate waited on past its time answers False rather than waiting for ever.
+test 'A Gate Waited On Past Its Time Answers False';
+begin
+    Quiesce ();
+
+    var G := Gate ();
+    var Before := clock ();
+
+    AssertTrue (not G.WaitFor (20));
+    AssertTrue (clock () - Before >= 0.015);
+end
+
+/// The one foreign call, asserting a known value rather than merely that it
+/// returned.
+test 'A Nap Answers The Milliseconds It Was Asked For';
+begin
+    Quiesce ();
+
+    AssertEqual (0, Nap (0));
+    AssertEqual (0, Nap (-5));
+
+    var Before := clock ();
+
+    AssertEqual (12, Nap (12));
+    AssertTrue (clock () - Before >= 0.008);
+end
+
+/// `Sleep (0)` offers a turn without waiting for a clock, and costs nothing at
+/// all on the main carrier.
+test 'Sleep Of Zero Gives Way Once And Does Nothing On The Main Carrier';
+begin
+    Quiesce ();
+
+    var Before := clock ();
+
+    Sleep (0);
+    Sleep (-1);
+
+    AssertTrue (clock () - Before < 0.010);
+
+    var N := 0;
+
+    procedure Body ();
+    begin
+        N := 1;
+
+        Sleep (0);
+
+        N := 2;
+    end
+
+    Spawn (Body);
+
+    RunThreads (clock ());
+
+    AssertEqual (1, N);
+
+    RunThreads (clock ());
+
+    AssertEqual (2, N);
+end
