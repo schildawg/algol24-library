@@ -33,6 +33,8 @@ built.
 | `strings` | `Trim`, `Upper`, `Lower`, `Repeat`, `Split`, `Join`, `Delete`, `Insert` and `Replace`, each callable either as a function or on its first argument |
 | `time` | the calendar, which `clock ()` stops short of — and the time zone, which a program cannot work out |
 | `dos` | disk space, the environment, and running a program without a shell |
+| `threads` | virtual threads over the language's coroutines, with the scheduler here: a `Thread` to subclass, `Spawn`, `Sleep`, a critical section and a gate |
+| `reflect` | `Describe` and `SameContent`, over the reflection built-ins, each with a cycle guard |
 | `testing` | `AssertNear`, for results whose exact bits are not guaranteed |
 
 `REFERENCE.md` documents every routine and constant, after the pattern of Turbo
@@ -45,13 +47,20 @@ is what it printed.
 Needs `algc` on the path (`brew install algol24`), a C compiler, and SDL2 for
 `graph` and `sound` (`brew install sdl2`).
 
-**The compiler floor depends on what you use.** `0.1.6` is enough for twelve
-of the thirteen units — the floor is `strings`, whose extension functions an
-earlier compiler cannot parse. `reflect` needs **`0.3.1`**, where the
-reflection built-ins shipped, and so does `./test.sh`, which runs every unit.
-`0.3.2` is what to install if you can: before it, an extension whose name
-collides with a member of your own class printed a warning on your program's
-**stdout**. The test run opens no windows and makes no noise — it sets `SDL_VIDEODRIVER=dummy` and `ALG_SOUND=dummy`, so `graph`
+**The compiler floor depends on what you use**, and it is split four ways:
+
+| | needs |
+| --- | --- |
+| `threads` | **`0.7.0`**, where coroutines arrived |
+| `file` or `graph` | **`0.6.0`**, for `finally` — which is what stops a handle leaking when a read raises |
+| `reflect` | **`0.3.1`**, where the reflection built-ins shipped |
+| any other unit | **`0.1.6`** |
+| `./test.sh`, which runs every unit | **`0.7.0`** |
+
+The `0.1.6` floor is `strings`, whose extension functions an earlier compiler
+cannot parse. If you use `reflect`, prefer **`0.3.2`** or newer: before it, an
+extension whose name collides with a member of your own class printed a warning
+on your program's **stdout**. The test run opens no windows and makes no noise — it sets `SDL_VIDEODRIVER=dummy` and `ALG_SOUND=dummy`, so `graph`
 draws nowhere and `sound` computes every note and plays none of them.
 
 ```sh
@@ -74,8 +83,15 @@ examples/check.sh              # interpreted and both ways compiled must agree
 ```
 
 `examples/statistics.a24` estimates pi by throwing darts and rolls two dice ten
-thousand times. Built with `--static` it depends on nothing but what macOS
-already ships, and prints exactly what the interpreter prints.
+thousand times, and prints exactly what the interpreter prints.
+
+**`--static` does not mean self-contained, and this file said it did.** It
+links every shim in the repository and passes `sdl2-config` unconditionally, so
+the binary needs Homebrew's SDL2 and Cocoa as well as `libffi` and `libSystem`
+— four dynamic dependencies, measured with `otool -L`, whichever units the
+program itself reaches. What `--static` buys is that the library's own C is
+linked in rather than loaded at run time. `examples/README.md` has the
+measurement and the reasoning.
 
 It is the only check that exercises the whole story rather than one unit at a
 time — that the library's units compile into an application, that its C reaches

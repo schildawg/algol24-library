@@ -108,7 +108,10 @@ if [ "$STATIC" = yes ]; then
     $CC $CFLAGS -DALG_FFI -o "$OUT/statistics" \
         "$SRC"/emitted/*.c ./*ffi.c -lffi -lm $AUDIO $EXPORT
 
-    echo "$OUT/statistics  (self-contained)"
+    # NOT "self-contained": this links the library's own C in rather than
+    # loading it at run time, but sdl2-config comes along unconditionally, so
+    # the binary still needs SDL2 and Cocoa. Measured -- see examples/README.md.
+    echo "$OUT/statistics  (library C linked in; still needs SDL2)"
 else
     mkdir -p "$OUT/emitted"
     algc --compile --out="$OUT/emitted" examples/statistics.a24 > /dev/null
