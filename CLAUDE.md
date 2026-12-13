@@ -92,6 +92,21 @@ Paid for here twice:
 a repaired test each owe one deliberate failure, and a green suite that has
 never been seen to fail is a claim rather than a measurement.
 
+⚠️ **AND A RED RESULT NEEDS READING, NOT COUNTING — the rule has a mirror and
+this repository found it the hard way on 2026-12-13.** One row of `DEFECTS.md`
+L-11's perturbation table recorded a shape failing **40 of 40** under `algvm`.
+It was a **syntax error** in all forty runs, on all three processors: the shape
+was written `private Dead : Integer := 0;` where `private var Dead …` is the
+spelling, and the counting loop scored a run as failed whenever its output held
+no `All 33 tests passed` line, without ever reading what the output *did* hold.
+A wrong reason for the expected answer passes a count exactly the way a right
+one does. ⚠️ **So a fixture that is supposed to fail owes the same admission
+gate as one that is supposed to pass**: every shape in that table is now put
+through the interpreter first and admitted only on a clean pass, so that a red
+under the processor being measured is known to be the red in question. The
+general form: **a measurement of a failure is only as good as the instrument's
+account of what failed.**
+
 ⚠️ **The sharp corollary is about RECORDED output.** `REFERENCE.md`'s
 examples and any `.expected` file are written from what actually printed, which
 is right for avoiding a typo and worthless for checking a claim — and nothing
@@ -1106,12 +1121,16 @@ in units and in `REFERENCE.md` examples. 0.3.1 is where `Fields`, `TypeOf`,
 **not** use `New`, so L-6 never applied to it, and claiming 0.3.2 on its
 account would be wrong.
 
-⚠️ **0.7.2 is what to recommend to anyone using `threads`**, for reasons
+⚠️ **0.7.3 is what to recommend to anyone using `threads`**, for reasons
 outside the unit: 0.7.1 is where L-9 and L-10 close and where a coroutine gets
-a full stack (H-4), and 0.7.2 is where L-12 closes, so a consumer may declare a
-class inside a body and still compile. The floor stays **0.7.0**, which is
-where coroutines exist at all. Advice, not a floor — the same shape as the next
-paragraph.
+a full stack (H-4), 0.7.2 is where L-12 closes, so a consumer may declare a
+class inside a body and still compile, and 0.7.3 gave the VM's C dispatch loop
+the safe point it had never had — which is what makes this unit pass under
+`algvm` at the default collection interval. ⚠️ **That last one is a default
+landing clear of L-11 rather than L-11 closing**, so read the advice as
+"nothing older is better" and not as a clean bill; the sweep in `DEFECTS.md`
+L-11 is the detail. The floor stays **0.7.0**, which is where coroutines exist
+at all. Advice, not a floor — the same shape as the next paragraph.
 
 ⚠️ **0.3.2 is still what to recommend to anyone using `reflect`**, for a
 reason outside the unit: before it, the extension-versus-member warning went
@@ -1120,7 +1139,7 @@ a line added to their own program's output. Advice, not a floor.
 
 The twelve units other than `reflect` are verified working on **0.2.4**,
 **0.3.0**, **0.3.1**, **0.3.2**, **0.4.1**, **0.6.0**, **0.6.1**, **0.7.0**,
-**0.7.1** and **0.7.2**, which is current — 0.3.0 unified
+**0.7.1**, **0.7.2** and **0.7.3**, which is current — 0.3.0 unified
 Char and String equality and broke nothing here, because this library had
 worked around the seam at 44 sites rather than being bitten by it a fifth time;
 0.3.1 added reflection; 0.3.2 closed **L-4, L-5 and L-6**, emptying
@@ -1168,28 +1187,46 @@ it and that is the part to design against. An overflow is still **fatal and
 uncatchable**, so `reflect`'s cycle guard stays load-bearing.
 
 ⚠️ **`threads` IS STILL NOT CLAIMED ON THREE PROCESSORS, AND THE REASON
-CHANGED TWICE UNDER IT IN ONE DAY.** L-10 closing did not settle it;
-`DEFECTS.md` **L-11** did the opposite, and L-11's own account was rewritten
-within hours. ⚠️ **It is the VM's OWN COLLECTOR mis-marking** — `algvm` is
-itself a compiled Algol-24 program, so it has a collector running under the
-program it interprets — and **not** layout sensitivity, which was the symptom
-this file first recorded. The core diagnosed it; the two measurements that
-settle it were re-run here, on this library's own file:
+CHANGED THREE TIMES UNDER IT IN ONE DAY — THE THIRD TIME WHILE IT WAS GREEN.**
+L-10 closing did not settle it; `DEFECTS.md` **L-11** did the opposite; L-11's
+own account was rewritten within hours; and then 0.7.3 made the whole suite
+pass under `algvm` — 34 of 34, **0 of 100 runs failing**, every one of the
+fourteen units green under `ALGOL24_PROCESSOR=algvm ./test.sh` — without
+closing the defect.
+
+⚠️ **THE GREEN IS A COLLECTION INTERVAL THAT LANDS WELL, AND SWEEPING THE
+INTERVAL IS WHAT SHOWS IT.** `algvm` is itself a compiled Algol-24 program, so
+it runs a collector under the program it interprets, and `ALG_COLLECT_EVERY`
+is that collector's interval. The shipped file passes at the default and fails
+**10 of 10** anywhere in a band the default happens to sit outside:
 
 ```console
-$ algvm --test threads.a24                        # 0 of 10 runs passed
-$ ALG_COLLECT_EVERY=0 algvm --test threads.a24    # 10 of 10 passed
+$ ALG_COLLECT_EVERY=400 algvm --test threads.a24     # 10 of 10 runs FAILED
+$ ALG_COLLECT_EVERY=40000 algvm --test threads.a24   # 10 of 10 runs FAILED
+$ algvm --test threads.a24                           # 0 of 100 failed (default)
 ```
 
-⚠️ **`--collect 0` is the GUEST interval and proves nothing** — it passes 0 of
-10 — and ⚠️ **collecting MORE often makes it pass**, green at 1000 and at 0,
-red at 10000 and at the default. Any added **top-level** declaration moves it,
-a plain `var` included, public or private; a local does not. ⚠️ **Do not try to
-reduce it: it MOVES UNDER OBSERVATION**, a single `printf` in the runtime's
-release path relocating the failure the way these perturbations do, because the
-allocation schedule *is* the trigger. And do not reshape the unit for it — the
-shipped v0.4.0 file's 33 of 33 was a schedule that landed well, not a property
-of the unit.
+So a release that moves a default clear of a fault has not closed the fault,
+and `threads`' green under the VM is the same kind of luck as v0.4.0's 33 of 33
+was under 0.7.0. ⚠️ **Do not read `./test.sh` green under `algvm` as the third
+processor earned.**
+
+Three things about it changed shape in 0.7.3 and the old notes are wrong:
+⚠️ **"collecting MORE often makes it pass" is now FALSE** — `ALG_COLLECT_EVERY=1`
+collects at every safe point and a perturbed file fails there, passing only at
+`0`, where the collector never runs. ⚠️ **`--algol-loop` no longer
+discriminates** — both of the machine's dispatch loops now fail identically,
+where the C loop's missing safe point was the whole of the 0.7.3 diagnosis.
+And ⚠️ **the failure has stopped moving**, so `ALG_COLLECT_EVERY=1` plus one
+added top-level `var` is a **deterministic** reproduction where every earlier
+one was statistical.
+
+Any added **top-level** declaration still fails 100 of 100 at the default — a
+plain `var` included, public or private, and `private var X` is the spelling; a
+local does not. ⚠️ **Still do not reduce it, and that now has an attempt behind
+it**: cut to the one failing test block the file passes 0 of 10 at interval 1,
+because the allocation schedule *is* the trigger. And do not reshape the unit
+for any of it.
 
 ⚠️ **THE COMPILED CLAIM FOR `threads` GOT WIDER, WHICH IS RARE.** For a few
 hours this file was going to have to say the opposite: `DEFECTS.md` **L-12**,

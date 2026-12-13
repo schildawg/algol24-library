@@ -3,12 +3,16 @@
 **Status:** **BUILT, 2026-12-13**, and **shipped as library v0.4.0** the same
 day. `threads.a24` exists with the whole of §3's surface, 34 tests, six
 `REFERENCE.md` entries and one foreign function. §5a carries the 0.7.0
-readiness check that preceded it, §5b what the building found and **§5c what
+readiness check that preceded it, §5b what the building found, **§5c what
 0.7.1 and 0.7.2 found in the hours after the release** — which is a real
 liveness bug of this unit's own, now fixed, and `DEFECTS.md` **L-11** and
-**L-12** in the language. L-10, which §5b and this header blamed for the VM
-gap, is **closed**; **L-12 is closed too**, so the suite compiles; and the VM
-gap outlived both, being the machine's own collector. Written 2026-12-12 out of a consensus
+**L-12** in the language — and **§5d what 0.7.3 did to L-11**, which is to make
+this unit green under `algvm` without closing the defect. L-10, which §5b and
+this header blamed for the VM gap, is **closed**; **L-12 is closed too**, so
+the suite compiles; and the VM gap outlived both, being the machine's own
+collector, which 0.7.3 narrowed to a band of collection intervals the default
+sits outside. ⚠️ **So the suite is green on all three processors and the unit
+is still not claimed on three**, for the reason §5d measures. Written 2026-12-12 out of a consensus
 reached with the core session the same day, against its `PLAN-THREADS.md` and `PROPOSAL-THREADS.md`
 in the compiler project.
 
@@ -1136,6 +1140,75 @@ deterministic fault from a 4% one. Re-measured at forty runs a row, every
 top-level shape fails 40 of 40 and both clean rows are 0 of 40, so the rows
 were right; but they were not evidence when they were written. ⚠️ **A table of
 single runs is a table of anecdotes**, whichever direction each row points.
+
+⚠️ **One row of that re-measured table was still not a measurement**, and §5d
+has it: the shape was a syntax error in every one of its forty runs. The
+repetition was right and the reading was missing.
+
+## 5d. 0.7.3 made it green without closing it, 2026-12-13
+
+**The core fixed something real and reported the defect closed.** `vm/dispatch.c`
+— the C rewrite of `Vm.a24`'s `RunLoop` — had **no safe point at all**, where
+the emitter puts one at the top of every compiled loop body, so the machine's
+own collections fired only where a handler happened to contain a loop of its
+own. That accounts for every strange thing either project measured, and fixing
+it took this unit's suite to **34 of 34 under `algvm`, 0 of 100 runs failing**,
+with all fourteen units green under `ALGOL24_PROCESSOR=algvm ./test.sh`.
+
+⚠️ **AND THE DEFECT IS STILL OPEN, WHICH ONE SWEEP SHOWS.** The question worth
+asking of any green that arrives with a fix is whether it is a property or a
+coincidence, and here the instrument was to hand: `ALG_COLLECT_EVERY` is the
+machine's own interval, so sweep it. The shipped file fails **10 of 10** at
+every interval from 400 to 40000 and passes below 300 and above 50000; 0.7.3's
+default sits in the upper safe region. ⚠️ **A default moved clear of a fault is
+not a fault closed**, and `threads`' green under the VM is the same kind of luck
+as v0.4.0's 33 of 33 was under 0.7.0 — which this file had already written down
+as luck, about the same unit, eight hours earlier.
+
+**What is left is the marking fault.** One added top-level declaration still
+fails 100 of 100 at the default, while the identical file is 0 of 100
+interpreted and 0 of 100 compiled, so the machine remains the lone outlier.
+Three of §5c's remarks are now wrong and are corrected rather than quietly
+dropped: collecting *more* often no longer helps (interval 1 fails, interval 0
+passes, so marking is wrong rather than the rate); `--algol-loop` no longer
+discriminates, both dispatch loops failing identically now that the C one has
+its safe point; and the failure has stopped moving, which makes
+`ALG_COLLECT_EVERY=1` plus one top-level `var` a **deterministic** reproduction
+where every earlier one was statistical. Reduction still destroys it — cut to
+the single failing test and the file passes 0 of 10 at interval 1 — so the
+recipe is what to hand over, not a smaller file.
+
+#### The lesson is the red mirror of this repository's own rule
+
+⚠️ **A RED RESULT NEEDS READING, NOT COUNTING.** One row of L-11's table said a
+shape failed **40 of 40**. It was a **syntax error** in all forty runs, on all
+three processors: `private Dead : Integer := 0;` where `private var Dead …` is
+the spelling. The counting loop scored a run as failed whenever the output held
+no `All 33 tests passed` line and never read what the output did hold — so a
+wrong reason for the expected answer passed the count exactly as a right one
+would. The table's other rows survived re-measurement, which is luck and not
+vindication.
+
+The fix is symmetrical with the gate this repository already applies to greens:
+**every shape is now admitted by the interpreter first**, on a clean
+`All 34 tests passed`, before its behaviour under the processor being measured
+counts for anything. `CLAUDE.md` carries it next to "a green result is not
+evidence until it has been seen red", because it is the same rule from the other
+side.
+
+⚠️ **And the cheap differential beat both instruments, which is the core's
+lesson and worth borrowing.** What found the missing safe point was neither the
+allocation ring nor the `printf` — it was asking *which of the machine's two
+dispatch loops fails*, `--algol-loop` against the default, a one-line
+difference. That flag is on the installed binary and documented in `--help`, so
+this library could have run that differential itself at any point, with no
+access to the machine's source. **Ask which of two implementations differs
+before instrumenting either.** The ruled-out list was not wasted — it is what
+made the schedule sensitivity undeniable, and the schedule sensitivity is what
+pointed at a loop rather than at an object — but it was the expensive route to
+a question that cost one command.
+
+---
 
 ---
 
