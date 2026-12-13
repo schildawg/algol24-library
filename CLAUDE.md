@@ -579,6 +579,36 @@ it, and diff.
 
 Learned here, by use:
 
+- ⚠️ **IDENTIFIERS ARE CASE-INSENSITIVE [SRC-011], and this file did not say
+  so until 2026-12-13.** `Thing`, `THING` and `thing` are one variable, and a
+  duplicate differing only in case is refused as `'xyz' is already defined.`
+  Two consequences bite. An identifier may not be spelled like a keyword **in
+  any case** [LEX-009], so `function Try (…)` answers `Expect function name.`
+  and `var In := …` answers `Expect variable name.` — the latter already
+  recorded below, and now explained rather than merely listed. And an `except`
+  arm's `on e : T` shares a name with any enclosing `E`, which is how
+  `DEFECTS.md` **L-9** was found: interpreted, the arm writes through and
+  silently replaces the outer variable's value *and type*. ⚠️ **Do not reuse a
+  name between a handler arm and its enclosing scope**, whatever the compiler
+  settles on, and prefer a specific arm name — `Err`, not `e` — where anything
+  of that name is in scope.
+- ⚠️ **`clock ()` ticks at ONE MILLISECOND, which bounds any deadline built on
+  it.** Measured 2026-12-13 on 0.7.0: the smallest observable step is
+  0.999928 ms. It answers seconds as a Double [RT-012] — already recorded —
+  but the *resolution* matters separately for anything slicing a frame, since a
+  budget below a millisecond is not expressible and a 16 ms frame divides into
+  sixteen measurable slices at best. A deadline-driven loop that looks like it
+  gives way a thousand times a frame is really measuring the clock.
+- ⚠️ **`Coroutine (Body)` answers an UNTYPED expression, so a declared
+  `Coroutine` variable or field cannot be written.**
+  `var C : Coroutine := Coroutine (Body);` is refused with
+  `Expected Coroutine, found an untyped expression.`, while
+  `var C := Coroutine (Body);` and `var C : Any := …` both work and
+  `C is Coroutine` is true in each. So a class holding one declares the field
+  `Any` — which is what [VAL-001] does to every untyped answer, the same cost
+  `Abs` and `Sqr` impose below, except that `Coroutine` is not
+  type-preserving and always answers the one type. Measured 2026-12-13 on
+  0.7.0.
 - ⚠️ **Bitwise operators arrived in 0.1.6 — `&`, `|`, `^`, `~`, `<<`, `>>`
   [EXP-023, EXP-024] — and `and`/`or` are still NOT them.** The old hazard
   remains underneath: `and` and `or` test truthiness and yield an *operand*
@@ -1052,8 +1082,8 @@ to **stdout** (L-4), so a consumer whose class had a clashing member name got
 a line added to their own program's output. Advice, not a floor.
 
 The twelve units other than `reflect` are verified working on **0.2.4**,
-**0.3.0**, **0.3.1**, **0.3.2**, **0.4.1**, **0.6.0** and **0.6.1**, which is
-current — 0.3.0 unified
+**0.3.0**, **0.3.1**, **0.3.2**, **0.4.1**, **0.6.0**, **0.6.1** and
+**0.7.0**, which is current — 0.3.0 unified
 Char and String equality and broke nothing here, because this library had
 worked around the seam at 44 sites rather than being bitten by it a fifth time;
 0.3.1 added reflection; 0.3.2 closed **L-4, L-5 and L-6**, emptying
@@ -1070,6 +1100,15 @@ under `algvm` as well. Before this the VM could not run anything with a shim
 symbol newer than its bundled snapshot, so "all three" had never been true of
 more than the units with no C. The three closed defects were re-checked on
 0.4.1 and remain closed.
+
+⚠️ **0.7.0 brought coroutines and changed nothing here, which was checked
+rather than assumed.** `./test.sh` is byte-identical to its 0.6.1 run — thirteen
+units, 0 failures, `reference: 121 examples run, 0 wrong`,
+`example: 24 lines, identical interpreted and both ways compiled` — and the
+shims were rebuilt against it first. What 0.7.0 *did* cost is one new defect
+found by using it, `DEFECTS.md` **L-9**, and a figure worth knowing before any
+unit uses a coroutine: **H-4**'s coroutine stack is 119 frames interpreted
+against the main program's 964.
 
 `strings` notes: it is the second unit after `testing` with no `*ffi.c`, and
 `reflect` is now the third — the three that are portable as written, with

@@ -1,7 +1,8 @@
 # Notes: `threads.a24`, and the two faults `finally` closes on the way
 
-**Status:** open. Written 2026-12-12 out of a consensus reached with the core
-session the same day, against its `PLAN-THREADS.md` and `PROPOSAL-THREADS.md`
+**Status:** open, with its dependency **met and measured** — §5a carries the
+0.7.0 readiness check of 2026-12-13. Written 2026-12-12 out of a consensus
+reached with the core session the same day, against its `PLAN-THREADS.md` and `PROPOSAL-THREADS.md`
 in the compiler project.
 
 **Cite `5698b19`** — *"Threads: the proposal, and a design both consumers have
@@ -40,7 +41,8 @@ mattered for the day it took to merge and matters less now that the citation is
 a `main` commit. §4's rule below needed no change, having been stated by its
 test since `prism` corrected it.
 
-⚠️ **THE SEQUENCING IS DECIDED, 2026-12-12: WAIT FOR A SHIPPED 0.7.0.** The
+⚠️ **THE SEQUENCING IS DECIDED, 2026-12-12: WAIT FOR A SHIPPED 0.7.0 —
+WHICH SHIPPED ON 2026-12-13 AND IS VERIFIED IN §5a.** The
 core offered to tag a prerelease carrying increment 3 so that this library's
 build reports would land *in* 0.7.0 rather than chase it. **Declined by the
 user**, and nothing is tagged. `threads.a24` is written against 0.7.0 once it
@@ -56,9 +58,11 @@ to build the language, something has gone wrong with the arrangement."*
 Waiting costs a release of latency and keeps the record honest with no marking
 required.
 
-⚠️ **NOTHING HERE IS BUILT, AND NOTHING CAN BE UNTIL THE CORE'S INCREMENT 3
-LANDS.** `threads.a24` rests on `Coroutine`, `Yield` and the lazy walk, which
-are built-ins and a C stack switch. What this document holds is the agreed
+⚠️ **INCREMENT 3 LANDED IN 0.7.0 ON 2026-12-13, AND THE DEPENDENCY IS
+CHECKED** — see §5a, which measured every shape this surface rests on across
+all three processors and found them sound. **Nothing here is built yet**;
+what was blocking it no longer is. `threads.a24` rests on `Coroutine`, `Yield`
+and the lazy walk, which are built-ins and a C stack switch. What this document holds is the agreed
 surface, the three constraints this library brought that the core did not know,
 and **two faults of this library's own** that are recorded here rather than in
 `DEFECTS.md` because they are mine and not the language's — and that are listed
@@ -691,6 +695,134 @@ for a directory, so one guard serves both kinds.
 the run reported `1 of 43 tests failed` and the fixture was **still removed**.
 Before the fix that same failure left `alg-dir-test` behind and every later run
 failed at `MkDir`.
+
+---
+
+## 5a. The 0.7.0 readiness check, 2026-12-13
+
+**Verdict: 0.7.0 is everything `threads.a24` needs.** Every shape the surface
+in §3 rests on was run on **all three processors** — `algc` interpreted,
+`algvm`, and `algc --compile` plus `cc` — and twelve of twelve agreed. The
+spec's own rules shipped with the formula at
+`share/doc/algol24/ALGOL-24.md`: [RT-037] the coroutine, [RT-038] `Yield`'s
+answer, [RT-039] the close unwind, [TYP-018] the lazy walk.
+
+⚠️ **THE SPEC WAS READ AND THEN IGNORED AS EVIDENCE, which is the point.**
+A rule stating a message is not a measurement that the message appears, and
+one of the four things below is not in any conformance case because it is
+about this library's shape rather than the language's.
+
+### The acceptance criterion — the one that decided whether increment 3 was worth building
+
+§3 named it: *a coroutine that works to a deadline, yields from several frames
+down a call tree it did not write, and resumes where it stopped.* Built as
+`prism`'s shape — an 8×8 grid walked `World → Row → Cell`, the give-way three
+frames down in a procedure that knows nothing about coroutines and carries no
+state.
+
+| | |
+| --- | --- |
+| suspensions | **73**, hand-computed as 64 cells + 8 rows + 1 world |
+| cells visited | **64**, each exactly once |
+| arithmetic over locals held across 73 suspensions | **224407**, worked out by hand and not read back |
+| the resumer recursing 40 frames deep between **every** turn | changed nothing — [RT-037]'s `conformance/0258` case |
+
+⚠️ **Seen red four ways before being believed**, per `CLAUDE.md`'s rule. The
+sharpest: the same program with the body called **directly** instead of through
+a coroutine answers the identical **224407** with **0 turns** — so the answer
+and the visit count alone prove nothing about coroutines and only the turn
+count does. Then a cadence sweep, which is the real instrument: at
+`Every` = 1, 3, 7, 73 and 200 the turns move 73 → 24 → 10 → 1 → 0 while the
+answer and the visit count never budge. Work invariant under suspension
+cadence is what a generator cannot give.
+
+**So `prism`'s nineteen fields of resume state and its 115-line `case` become
+one three-line procedure.** That is the claim level 1 was for, and it holds.
+
+### The two the core asked for by name
+
+1. **`Close`'s unwind through a real section.** A hand-rolled
+   `CriticalSection` entered three deep, suspended inside it, then closed. The
+   three `finally` arms ran **innermost first** (`left(0) left(1) left(2)`),
+   the lock came back to `Held = false, Depth = 0`, neither a typed `except`
+   arm nor a catch-all took the unwind, the body did **not** continue past the
+   close, a second `Close` answered `false`, and — measured rather than
+   predicted, the spec saying only that it answers `false` where the body had
+   already ended — a **never-resumed** coroutine answers `true`.
+   ⚠️ **Its red is the failure mode the core named**: moving `Leave` out of the
+   `finally` onto the normal path leaves `held after close: true, depth 3`
+   while `Close` still answers `true` and `Done` still becomes `true` — a
+   section held forever by a thread that no longer exists, with the scheduler
+   none the wiser. Reproduced, which is more than reading it.
+2. **One waiting verb reached from both sides in one run.** [RT-038]'s own
+   pattern around the real `crt.Delay`, called from the main program and from
+   inside a coroutine in one program:
+
+   | the identical call site | answered |
+   | --- | --- |
+   | from the main program | `napped` — blocked in C, 21 ms for the 20 asked |
+   | from inside the coroutine | `yielded` — 408 turns across two 5 ms waits |
+
+   ⚠️ **Its red is §4's whole argument**: forcing the nap branch gives
+   `turns: 0` — the thread runs its body blocking in C and the scheduler gets
+   nothing to interleave. So §4 holds, and it is satisfiable with the shipped
+   built-ins and **no change to `graph` or `crt`**.
+
+### The three design checks no conformance case covers
+
+These are about `threads.a24`'s shape rather than the language's, so nobody
+else would have run them:
+
+| | |
+| --- | --- |
+| `Coroutine (this.Execute)` where `Execute` is **overridden in a subclass** | dispatches to the override; the base never ran. Free Pascal's `TThread` shape works |
+| a thread per item of a list, each seeing its own [DCL-008] | three coroutines each captured their own per-pass variable and, resumed **round-robin** so the captures interleave, answered `alpha beta gamma alpha! beta! gamma!` |
+| a callable held in a List and run later | the `Queue`/`Synchronize` mechanism; deferred bodies had not run when deferred and had by the drain |
+
+Also confirmed: a raise out of a body several frames down arrives at the
+**resumer** with its cleanups run on the way (`cleanup(1) cleanup(2)`), which
+is what §3's third test — *`WaitFor` raising what ended `Execute`* — is built
+on; a raise in a cleanup **replaces** the close and surfaces at whoever called
+it; the three refusals all carry their specified wording; and the lazy walk
+[TYP-018] answers `0 2 4 6 8 10`, leaves a `break`-ed coroutine **suspended**
+rather than `Done`, and walks a plain class with `Next`/`Current` too.
+
+### What the check cost, which is the part worth keeping
+
+⚠️ **Two findings, and neither was in the thing being checked.**
+
+1. **`DEFECTS.md` L-9**, a real defect: interpreted, an `except` arm's variable
+   writes through to the enclosing scope and can silently change an outer
+   variable's value *and type*; the VM and the C back end both scope it. Found
+   by being bitten — a probe named its coroutine `E` and caught with `on e`,
+   and identifiers are case-insensitive [SRC-011]. ⚠️ **This is why the probes
+   ran on three processors**: it is the only one of the twelve that disagreed,
+   and running `algc` alone — the development default — would have recorded the
+   interpreter's answer as the language's. It also lands one unit early: §3's
+   third test is written with a handler, and a `Thread` carrying an `Error`
+   field is the obvious shape.
+2. **`DEFECTS.md` H-4 now has the depths, and 119 is a constraint on level 1.**
+   A coroutine's stack holds **119** frames interpreted against the main
+   program's **964** — eight times shallower — and dies on a signal with
+   **every byte of already-printed output lost**. Compiled it is 9356; `algvm`
+   refuses cleanly at 4095. So moving a deep recursive walk inside a
+   `Coroutine`, which is exactly the move level 1 asks for, can turn working
+   code into a silent crash on the processor used for development.
+   ⚠️ **`threads.a24` must not recurse per thread**, and a consumer whose
+   thread body is a deep tree needs this number.
+
+⚠️ **Neither was fixed or worked around here**, per `CLAUDE.md`. L-9 is the
+user's to create in the compiler project; H-4 is a hazard the library defends
+against.
+
+### Still not measured, and not claimable
+
+⚠️ **Everything above is macOS/arm64.** The switch is hand-written assembly and
+the core runs AArch64 only, so x86-64 and Windows remain covered by a bottle
+build and a workflow rather than by anyone's measurement — §3's warning stands
+unchanged, and a green `threads.a24` suite here will say nothing about the
+switch underneath it elsewhere. Nothing here has run a second **carrier**
+either; level 3 is untested by construction.
 
 ---
 

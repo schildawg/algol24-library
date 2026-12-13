@@ -14,6 +14,87 @@ Three kinds of thing, and the distinction matters:
 
 ## Defects
 
+### L-9 — an `except` arm's variable writes through to the enclosing scope, interpreted only
+
+**Status:** open, found 2026-12-13 on **0.7.0** while measuring coroutines for
+`threads.a24`. All three processors run, and **the interpreter is the only
+outlier** — the same 1-against-2 shape as the `for … in` per-pass variable that
+0.6.0 fixed, with the sides swapped.
+
+**Found by being bitten rather than by looking.** A probe of the coroutine
+refusals declared `var E : Any` for the coroutine and caught with
+`on e : String`. Identifiers are matched case-insensitively [SRC-011], so those
+are one name — and interpreted, the handler overwrote the coroutine with the
+message String, after which `E.Close ()` answered
+`Undefined property 'Close'.` rather than `A coroutine cannot close itself.`
+⚠️ **That was read as a coroutine defect for several minutes**, which is why
+the reproduction below is three lines rather than a hundred.
+
+**Measured.** Three shapes, each run on all three processors:
+
+```algol24
+// r1 -- an outer variable of the same name
+var E := 'untouched';
+try raise 'boom'; except on e : String do E := E; end
+WriteLn (E);
+```
+
+```algol24
+// r2 -- no outer variable at all: does the arm's name leak?
+try raise 'boom'; except on Leaked : String do WriteLn ('arm: ' + Leaked); end
+WriteLn ('after: ' + Str (Leaked));
+```
+
+```algol24
+// r3 -- the damaging shape: an accumulator silently changes type
+var Count := 0;
+procedure Hit (); begin Count := Count + 1; end
+try raise 'boom'; except on Count : String do Hit (); end
+WriteLn ('Count = ' + Str (Count));
+```
+
+| | `algc` interpreted | `algvm` | compiled |
+| --- | --- | --- | --- |
+| r1 | `boom` | `untouched` | `untouched` |
+| r2 | `arm: boom` then `after: boom` | `Undefined variable 'Leaked'.` | `Undefined variable 'Leaked'.` |
+| r3 | `Count = boom1` | `Count = 1` | `Count = 1` |
+
+So interpreted, `on X : T do` does not bind a variable scoped to the arm at
+all: it **assigns into the enclosing scope**, creating the name where there was
+none and overwriting the value — and the type — where there was one. The VM and
+the C back end both scope it to the arm and refuse the name afterwards.
+
+⚠️ **r3 is the one that matters.** An Integer accumulator came back holding
+`boom1`: the handler replaced `0` with a String and `Count + 1` became
+concatenation. Nothing is raised, nothing is warned, and the program carries on
+with a variable whose type silently changed — in a language where
+[VAR-006] says a written type is not a suggestion. A handler is also the one
+place a name like `e` is conventional, so colliding with an outer `E`, `e` or
+`Error` costs nothing to do by accident.
+
+**Why this is a defect and not a hazard.** [STM-017] gives the form
+`on e : T do S` and says nothing about the variable's scope, so neither answer
+contradicts the letter of the specification — but **two of the three processors
+cannot both be right**, and the language's own claim is that the three agree.
+What the rule should say is the compiler project's call; that it must say
+*something* is the finding. This library's reading is that the VM and the C
+back end have it right: an arm variable scoped to its arm is what every
+handler in `REFERENCE.md` and in the thirteen units already assumes.
+
+**What it costs this library today: nothing, checked rather than assumed.**
+The whole suite is green on 0.7.0 and the 121 reference examples are unchanged,
+so no `on` arm here collides with an enclosing name. The exposure is **ahead**
+of us: `threads.a24`'s third test is *"`WaitFor` raising what ended
+`Execute`"*, which is written with a handler, and a `Thread` holding an
+`Error` field is the obvious shape for carrying a dead thread's reason. So this
+was found one unit before it would have been paid for.
+
+⚠️ **And it is a reason to run the probes on three processors rather than
+one.** Every coroutine measurement taken for `threads.a24` agreed across all
+three; this is the single thing that did not, and running only `algc` — the
+development default, and what `./test.sh` uses — would have recorded the
+interpreter's answer as the language's.
+
 ### L-7 — a declared return type launders an untyped value past the check that refuses it
 
 **Status:** open, re-measured and **RE-SCOPED 2026-12-12 on 0.6.0**, all three
@@ -939,7 +1020,50 @@ the reason to run it rather than reason about it.
 
 That is the core's measurement on its own machine, reported 2026-12-12, and it
 is **AArch64 only** — see `NOTES-THREADS.md` for what that limit means for
-`threads.a24` on other architectures. Nothing here has run it.
+`threads.a24` on other architectures.
+
+#### The depths, measured here on 0.7.0
+
+⚠️ **THIS REPOSITORY HAS NOW RUN IT, AND THE NUMBER IS THE SURPRISE.** The
+core measured *that* an overflow faults on the guard page; what nobody had
+measured is **how deep a coroutine's stack actually is**, which is the figure
+a consumer needs. Binary search for the deepest surviving call depth of a
+plain recursive procedure, 2026-12-13 on macOS/arm64, each depth in its own
+process:
+
+| | the main program | inside a coroutine |
+| --- | --- | --- |
+| `algc` interpreted | 964, then SIGSEGV | **119**, then SIGBUS |
+| `algvm` | 4096, then a clean `rc=70` error | 4095, then a clean `rc=70` error |
+| compiled C | beyond 40000, not reached | 9356, then SIGBUS |
+
+⚠️ **119 frames is the headline, and it is EIGHT TIMES shallower than the same
+interpreter's main stack.** A coroutine does not merely have its own stack; on
+the interpreter it has a much smaller one, and the interpreter is the
+development default and what `./test.sh` runs. A recursive descent that is
+perfectly safe in a program becomes a crash when the same code is moved inside
+a `Coroutine`, which is exactly the move level 1 asks consumers to make —
+`prism`'s mesher is a deep call tree.
+
+⚠️ **And the already-printed output is still lost, which is this entry's real
+sting rather than the depth.** A 400-frame recursion inside a coroutine,
+interpreted, after a `WriteLn` that had already completed:
+
+```console
+$ algc deep.a24 ; echo "rc=$?"
+rc=138
+```
+
+**No output at all** — not the line printed before the coroutine was even
+created. `algvm` and the compiled binary both run the same program to
+completion and print both lines, so a program can be developed interpreted,
+die silently, and work when compiled.
+
+⚠️ **`algvm` is the one that fails WELL, and it is worth saying so.** It
+refuses at 4096 frames with an ordinary error and a non-signal exit, in both
+positions, so the bytecode machine is the only processor of the three where
+stack exhaustion is a diagnosable event rather than a dead process. Whatever
+the other two end up doing, that is the behaviour to point at.
 
 **Measured.** Two instances pointing at each other, walked by the obvious
 recursive describer:
