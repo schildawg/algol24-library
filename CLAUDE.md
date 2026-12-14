@@ -266,6 +266,28 @@ declaration to fit what libm happens to offer. `Trunc` is the worked case: libm'
   2026-12-14 on 0.7.7. ⚠️ **The core's build line is incomplete for this**:
   `-DALG_CARRIERS -lpthread` is what a *program* wanting carriers adds, and a
   *shim* wanting them needs this flag as well, at a different build step.
+  ⚠️ **AND THE FLAG BUYS THE LINK BY SELLING THE DIAGNOSTIC.** With it, a
+  **mis-named** runtime symbol no longer fails at load either: it fails at the
+  **call**, with `dyld: missing symbol called` on stderr, **exit 134**
+  (SIGABRT), the symbol not named in the program's terms, and **stdout empty**,
+  the `WriteLn` before the call dying buffered — so the program looks like it
+  never started. That is strictly worse than a mis-named *shim* symbol, which
+  the FFI reports properly as `No foreign symbol`. What catches it is this
+  file's own rule that every `external` gets a test asserting a known value:
+  such a test aborts rather than failing, and the suite reads an abort as red.
+- ⚠️ **A SHIM IS BUILT ONCE AND CANNOT KNOW WHETHER ITS CONSUMER WANTED
+  CARRIERS, so a blocking declaration has to be safe with them off.**
+  `build.sh` builds `lib*ffi.so` knowing nothing about the program that will
+  load it, and `-DALG_CARRIERS` is a *program's* flag at a different build
+  step — so a shim's blocking calls cannot be compiled conditionally.
+  Measured 2026-12-14 on 0.7.7, with the red control first: `nm` finds
+  `_alg_carrier_blocking` in a binary compiled **without** `-DALG_CARRIERS`,
+  and a shim calling it answers correctly under the interpreter, the machine
+  and both compiled builds, while the same shim with the symbol renamed dies on
+  all of them. **The switch governs behaviour, not presence**, so a once-built
+  shim may declare blocking unconditionally. That matters because the core put
+  the main execution on the carrier roster the same day, which brings
+  `threads`' own nap into scope for the rule.
 - ⚠️ **POSIX declarations need a feature-test macro, and macOS needs a second
   one.** Under `-std=c11` glibc and musl hide `nanosleep`, `strdup`,
   `localtime_r`, `gmtime_r`, `clock_gettime` and the `drand48` family, where

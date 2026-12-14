@@ -1503,6 +1503,59 @@ carries the value and its name should not be able to read as a predicate.
 `Failure` is what `Thread` already calls this exact value, so matching it costs
 nothing and gives the two layers one word.
 
+### ⚠️ ALL THREE NAMES ARE SUPERSEDED, 2026-12-14, AND THE BLOCKER MOVED
+
+The table above is kept rather than corrected, because what killed it is a rule
+this file already carries and neither project thought to apply: **three
+processors keep three different currencies, and only one of them is the C
+stack.**
+
+`alg_coroutine_resume` exchanges the runtime's execution record — roots, holds,
+frames, renders. It does **not** exchange the machine's ten arrays, which
+`Vm.a24` swaps in its own `Resume`, nor the tree walker's environment, which
+`Switching`/`Switched` swap. A resume driven from C goes around both. The core
+measured it: a local of `main`'s came back holding another value's bytes,
+`main list : main list :` at length 12, under the machine, **silently**, with
+`ALG_POISON=1` not naming it.
+
+So the shape changed, in this library's favour:
+
+| | |
+| --- | --- |
+| a carrier starts **guest** code | `alg_carrier_call (handle)`, `0` returned, `2` raised |
+| resuming is the **guest's own** | the carrier loop writes an ordinary `Co.Resume ()`, in the processor's own terms |
+| a raise never crosses C | so it is caught with an ordinary `try`, and `Failure` is **withdrawn** — this library does not need it |
+
+⚠️ **AND THE BUILT-IN IS WITHHELD, WHICH IS THE PART TO PLAN AROUND.** Parking
+needs a guest-side name, the work being a callable no `external` can take. The
+core built `Handoff`, measured it, and **took it out again**: it worked compiled
+while refusing under the machine and the tree walker, and a name meaning
+different things in three processors is the divergence their corpus exists to
+refuse. That is the same fault as a green that cannot fail, one layer up — it
+reads as support in every report either arrangement produces.
+
+⚠️ **So the blocker is no longer the handover. It is PER-CARRIER STATE IN TWO
+PROCESSORS**, the machine's ten arrays and the tree walker's environment being
+one set per process. Until that moves, **a carrier runs compiled work and
+nothing else.**
+
+### ⚠️ COMPILED-ONLY BLOCKS THE UNIT, AND THE REASON IS THE HARNESS RATHER THAN THE CLAIM
+
+Asked directly by the core whether compiled-only would do for now, and answered
+**no**, with the machine's half made the priority rather than the next thing in
+order.
+
+`algc --test` **is** the tree walker. The suite is the only instrument this
+repository has, full unit test coverage of the methods named is the standing
+expectation on every assignment, and `./test.sh` runs interpreted with
+`ALGOL24_PROCESSOR=algvm` as its second pass. There is no compiled-only test
+path here and no honest way to add one. ⚠️ **So a unit that runs only compiled
+cannot be SEEN RED**, and what it would ship is a green that was never readable
+— which makes compiled-only not a narrower claim but no measurement at all.
+
+Two processors short, not one. The tree walker's environment matters as much as
+the machine's arrays, because that is where the tests live.
+
 ### ⚠️ THE RELEASE CASE IS NOT HYPOTHETICAL — `WaitFor` ABANDONS A COROUTINE TODAY
 
 The core asked whether the queue ever needs to abandon a parked handle without
@@ -1555,6 +1608,32 @@ Swept rather than run once, a liveness property needing repetition: four
 collection intervals including 0 and 1, 20 runs each, on `algc`, `algvm` and a
 compiled binary — **240 runs, 240 passes, 0 hangs**, byte-identical output
 three ways.
+
+⚠️ **THE REGISTRATION RESULT STANDS AND THE SWEEP DOES NOT: those four
+intervals were ONE interval measured four times.** `ALG_COLLECT_EVERY` is read
+inside the runtime's tick-over, which runs only once the **default 100,000**
+threshold is crossed, so an override below it does nothing at all — the core's
+finding, and this churn is 20,000 Buffers. Measured here rather than taken on
+trust, compiled, 50 runs a point:
+
+| | `EVERY=unset` | `EVERY=1` |
+| --- | --- | --- |
+| N = 20,000 | 0.12 s | **0.12 s** — identical to the centisecond, three passes |
+| N = 150,000 | 0.62 s | **5.26 s** — 8.5×, so the knob is live there |
+| N = 400,000 | 0.03 s | 0.59 s — single run, 20× |
+
+So 240 runs is 60 runs of one configuration, three ways. What is proven is that
+a shim-made pthread registers and the program completes; the **collection** half,
+which was the whole reason for sweeping intervals, was never exercised.
+
+⚠️ **AND WALL CLOCK IS NOT AN INSTRUMENT FOR THE INTERMEDIATE POINTS EITHER.**
+`EVERY=100` is indistinguishable from unset at every size tried — 0.01/0.01 at
+150,000 and 0.03/0.03 at 400,000 — where the core's own counter reports 3,001
+sweeps against 4. Timing therefore proves only that `EVERY=1` is a different
+schedule. ⚠️ **A point in a sweep owes an admission gate saying the knob
+moved**, which is `DEFECTS.md` L-11's table read in the other direction: there a
+red was counted without being read, here a green was counted without the knob
+being known to turn.
 
 ⚠️ **AND THE RED CONTROL HANGS, WHICH IS WHAT MAKES THE WRAPPER LOAD-BEARING
 RATHER THAN CARGO-CULT.** The same program with blocking undeclared hangs on all
@@ -1682,6 +1761,49 @@ collector question, and it is longer: `SDL_RenderPresent` and
 program for a frame was never a scheduler problem.
 
 ---
+
+### ⚠️ MAIN IS A CARRIER NOW, SO `threads` IS IN SCOPE FOR THE BLOCKING RULE
+
+The core put the main execution on the roster on 2026-12-14, which it had not
+been — so `carriers_running()` undercounted, a collection from a carrier stopped
+nobody, and their own undeclared-blocking control could not go red. Two symptoms
+from one cause.
+
+What it changes here is the contract rather than the code: **a blocking call on
+the main thread must now declare itself**, where before main was uncounted and
+got away without it. So `Thread.WaitFor`'s nap and the other eight audited sites
+stop being a carriers-only concern the moment anything in the same process
+enables carriers. It is also the stricter reading, and the kind of change that
+would otherwise arrive as this library's suite hanging.
+
+⚠️ **AND A SHIM CANNOT BE BUILT PER PROGRAM, WHICH NEARLY MADE THAT
+UNIMPLEMENTABLE.** `build.sh` builds `lib*ffi.so` **once**, knowing nothing
+about the consumer; `-DALG_CARRIERS -lpthread` is what a *program* adds, at a
+different build step. So `libthreadsffi.so`'s nap cannot be compiled
+conditionally on whether its consumer wanted carriers, and the declaration has
+to be safe with carriers off or every shim needs a runtime probe.
+
+Measured, and it comes out in this library's favour: `nm` finds
+`_alg_carrier_blocking` in a binary compiled **without** `-DALG_CARRIERS`, and a
+shim calling it answers correctly under the interpreter, the machine and both
+compiled builds. ⚠️ **Red control first** — the same shim with the symbol
+renamed dies on all of them. So the switch governs **behaviour and not
+presence**, and a once-built shim may declare blocking unconditionally.
+
+### ⚠️ `-undefined dynamic_lookup` BUYS THE LINK AND SELLS THE DIAGNOSTIC
+
+The flag this library needed for its first shim to reach a runtime symbol has a
+cost worth knowing before nine sites depend on it. A **mis-named** runtime
+symbol does not fail at load; it fails at the **call**, with
+`dyld: missing symbol called` on stderr, **exit 134** (SIGABRT), the symbol not
+named in the program's terms, and ⚠️ **stdout EMPTY** — the `WriteLn` that ran
+before the call dies buffered, exactly as the undeclared-blocking hang does.
+
+So a mis-named *runtime* symbol is strictly worse diagnosed than a mis-named
+*shim* symbol, which the FFI reports properly as `No foreign symbol`. What
+catches it here is this repository's existing rule that every `external` gets a
+test asserting a known value: such a test **aborts** rather than failing, and
+the suite reads an abort as red, no `All N tests passed` line being printed.
 
 ## Appendix: how this was gathered
 
