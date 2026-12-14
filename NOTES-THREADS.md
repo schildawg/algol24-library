@@ -1351,6 +1351,215 @@ the three earlier accounts could be made to hold still.
 
 ---
 
+## 7. Level 3 — carriers, assigned 2026-12-14, and the one primitive it waits on
+
+⚠️ **The user assigned this directly, and the route matters rather than being
+a formality.** The core first relayed it as "level 3 is yours to build now",
+which is the shape §3 already refuses: a peer cannot name this library's
+surface, and the core has no standing to hand over authority its user has not
+given it. Nothing was built on that message. The user then named it, and
+restated the division in terms neither project had written down this plainly:
+
+| | |
+| --- | --- |
+| **core** | what no one else can do — syntax and runtime. Algol-24 wherever it can, C for the runtime, and ⚠️ **no shims at all**. It builds **only what it needs to use itself**. |
+| **this library** | everything a consumer could write, **shims included** — as *reusable* solutions, so that no project reinvents carriers. Java's collections to the core's language. |
+
+⚠️ **Two consequences that settle things which read as preferences.**
+
+- **Carriers are this library's because the core does not use them**, not
+  because they are easy or peripheral. The same test put `Thread` here.
+- ⚠️ **A unit moves INTO the core if the VM ever uses it.** So the boundary is
+  about who consumes a thing, not about how hard it is — and a unit here is
+  one re-use away from changing hands. That is an argument for building these
+  as though the core might adopt them, which is the opposite of building them
+  to fit this repository's conveniences.
+
+### What 0.7.7 gives, measured here rather than quoted
+
+All six briefed primitives are present in both installed binaries — checked
+with `nm`, the instrument that caught 0.7.6 shipping them with the switch off,
+and with three names that cannot exist scoring 0 so the count discriminates.
+⚠️ **The guard was then seen RED before the green was believed**: a probe built
+with plain `cc -std=c11 -O2 -DALG_FFI` answers
+`Uncaught: Carriers are not available in this build.` with exit 70, and the
+same probe with `-DALG_CARRIERS -lpthread` answers its slot. So
+`alg_carrier_enter` is inside the guard now, which is precisely the 0.7.6 fault.
+
+⚠️ **`alg_carrier_blocking` is a SILENT NO-OP in a build without carriers,
+where `alg_carrier_enter` RAISES, and that asymmetry is load-bearing for this
+library.** Measured on a hand-built program: `blocking (1)` and `blocking (0)`
+both return and the program exits 0. This is what lets the mandatory wrapper
+below be written **unconditionally** in five shims — no `dlsym` probe cached
+per shim, no `#ifdef`, and no shim of this library's breaking a consumer's
+hand-built program. Had it raised, every blocking call here would have needed
+a run-time test around it.
+
+### ⚠️ What it does NOT give, and why exporting more symbols would not fix it
+
+**No Algol-24 work can cross the FFI boundary.** The primitives let a shim make
+a pthread, give it a record the collector can reach, and declare when it blocks.
+They do not let it be told *what to run*. What crosses into C is numbers, text,
+Buffers and Pointers; a procedure is not one of those and neither is a
+coroutine.
+
+⚠️ **A declaration naming one COMPILES, and that is worth nothing.**
+`procedure Hand (Work : Coroutine); external …` is accepted — so is `Any`, so
+is `Pointer` — but against a C signature that is [FUN-014] undefined behavior,
+which is hazard **H-1** in `DEFECTS.md` and the reason `graph` stopped
+hand-copying twenty-four SDL prototypes. A plausible wrong pointer that works
+on macOS today is exactly the failure H-1 describes. **Nothing here will be
+built on that experiment.**
+
+Separately, and smaller: a shim under the **interpreter** cannot reach any
+entry point that enters Algol-24. Measured with `dlsym (RTLD_DEFAULT, …)` from
+a shim, which is the search a bare `external` performs, with a bogus name as a
+negative control throughout:
+
+| symbol | `algc` | `algvm` | compiled |
+| --- | --- | --- | --- |
+| `alg_carrier_enter`, `alg_carrier_blocking`, the three interlocked calls | yes | yes | yes |
+| `alg_carrier_park` | yes | yes | yes |
+| `alg_carrier_stop` | **no** | yes | yes |
+| `alg_coroutine_resume`, `alg_coroutine_done`, `alg_invoke`, `alg_call` | **no** | yes | yes |
+| a name that cannot exist | no | no | no |
+
+`nm -gU algc` exports ten symbols in all; `algvm` exports the whole runtime
+because the machine is itself a compiled Algol-24 program, and a compiled
+binary links the runtime in. ⚠️ **So two processors of three could host a
+shim-driven carrier and the tree-walker could not** — and this repository does
+not claim a unit on fewer than three.
+
+⚠️ **`alg_carrier_park` AND `alg_carrier_stop` ARE INTERNAL, AND REACHABILITY
+IS NOT AN OFFER.** Both were found by measurement rather than briefing and the
+core answered on 2026-12-14 that neither is contract. `alg_carrier_stop` is not
+a function at all — it is a `volatile int32_t` that the safe point reads, and
+it answers to `dlsym` wherever the whole runtime is linked because `dlsym`
+finds **data** symbols too. `alg_carrier_park` carries external linkage only
+because `alg_safe_point` is `static inline`, so every translation unit of
+generated C calls it. ⚠️ **Calling either from here would park outside a safe
+point**, where a carrier's roots and holds are mid-expression and the
+collector's assumption that every live value is reachable does not hold. The
+contract is the six briefed. **The general lesson is the one this table was
+built to find: a symbol a shim can resolve says nothing about whether it may be
+called, and the probe above cannot tell the two apart.**
+
+⚠️ **The ask made of the core is therefore NOT "export more symbols".** That
+would make the runtime's internal ABI a public contract it could not then
+change, and this library would be reaching into it rather than calling
+something designed. What was asked for is one narrow handover primitive that
+pairs with a shim written here — the shim makes and joins the thread and calls
+`alg_carrier_enter` on it; the core supplies the means of giving that thread
+its work. Everything above it — the runnable queue, the distribution policy,
+the `Carrier` surface and its semantics — is this library's, which is what §2
+says and what keeps `Thread` durable across the level change. The alternative put to the core — that carrier creation become a built-in
+taking a procedure the way `Coroutine (Body)` does — was **declined, and
+explicitly**: that would pull thread creation into the core's C for no reason
+but convenience, where a shim can do it and therefore the core must not. So the
+line falls **between making an OS thread and making guest code run on it**.
+Thread creation is this library's; the handover is the core's; the queue, the
+policy and the `Carrier` surface above them stay here.
+
+### The handover's shape: an opaque Integer handle
+
+Answered 2026-12-14. The FFI carries an Integer, so that is what the work
+becomes at the boundary: the core parks the coroutine in a table of its own and
+answers a handle; the shim's thread, having called `alg_carrier_enter`, calls a
+resume primitive with that handle and is told whether the work finished.
+
+⚠️ **Nothing about the Value representation crosses, which is the whole
+argument for preferring this to exports.** `CLAUDE.md` already records what
+giving C a stable name to call costs — it froze the
+`Value **cells, Value *args, int32_t count` convention, which had been private
+and had changed before, and that was the price of **two** names. `alg_invoke`
+and `alg_call` would freeze the Value representation itself. One primitive
+added deliberately is cheaper than the runtime's insides made public, and it
+reaches `algc` by the same annotation the six already use — so the
+interpreter's ten-symbol limit stops being a problem without anything being
+widened.
+
+### ⚠️ THE QUEUE MUST NOT ASSUME A HANDLE IS PORTABLE BETWEEN CARRIERS
+
+The core has **not measured** whether a coroutine suspended on one OS thread
+can be resumed on another at all, and says so rather than promising it. The
+hazard it names is thread-local storage across a stack switch: a compiler may
+hoist a TLS address into a register before the switch and use it after, so a
+resumed body reads the **originating** thread's record while running on this
+one. Every per-carrier thing 0.7.6 added — the free lists, the text heap, the
+four caches — is thread-local, so if the hazard is real here it is real in the
+places hardest to see, and ⚠️ **it would present as a wrong answer rather than
+as a crash.** A spike under `ALG_POISON=1` and `ALG_TEXT_CHECK=1` is being run
+before any of it reaches the runtime.
+
+⚠️ **So migration is a POLICY here and not a premise, and that is a design
+decision taken now because retrofitting it would be expensive.** The queue is
+built as **one deque per carrier with stealing as a switch**, not as a shared
+runnable queue every carrier pulls from:
+
+- if a handle turns out to be portable, stealing is enabled and the deques
+  balance;
+- if TLS-across-switch bites, stealing is disabled, each carrier drains only
+  what it created, and **affinity becomes this library's to own** — which the
+  core has already said is where it would land.
+
+Both answers are the same data structure with a different policy, where a
+shared queue would have had to be rewritten. ⚠️ **This is the 0.7.3 lesson in
+its general form**, which the core put well: a green run at one schedule is not
+a property. A queue designed around free migration, validated on a machine
+where the hazard happens not to fire, would be a claim rather than a
+measurement — and the failure it hid would be a wrong answer in a background
+task, which is the worst shape available.
+
+### ⚠️ The interlocked cell will not be a Pointer this library hands out
+
+The core's note says the cell must come from a shim of ours because a Buffer is
+not a foreign type. Buffers *are* foreign types here — `fileffi.c` fills a
+caller-owned one — so the reason stands on firmer ground than that: a Buffer
+carries no alignment guarantee, and an atomic cell's address has to outlive
+every call made against it.
+
+But `CLAUDE.md` forbids **any** foreign function here answering a pointer, from
+H-2 — a String returned from C borrows its bytes. So the cells live inside the
+shim and are addressed **by index**, with no address ever crossing, following
+`sound`'s own precedent: `soundffi.c` owns `clips[MAX_CLIPS]` and `LoadSound`
+answers a slot, `-1` when the table is full, and the unit raises on it. That
+satisfies the core's requirement without putting a raw address into Algol-24,
+and it guarantees the eight-byte alignment a Buffer would not.
+
+### The blocking audit: nine sites in five shims, and why it is not optional
+
+The core is blunt that `alg_carrier_blocking` is mandatory and that the failure
+mode is a **hang with no diagnostic** — a carrier blocked in C is counted as
+running, so a collection waits for it to park and it never does. ⚠️ **This is
+wider than `threads.a24`.** Every one of these is a foreign call this library
+already ships that a carrier could be sitting in:
+
+| shim | call | how long it can block |
+| --- | --- | --- |
+| `crtffi.c:296` | `read (0, &c, 1)` on the tty | **unbounded** — until a key is pressed |
+| `dosffi.c:629` | `waitpid` | **unbounded** — until the child exits |
+| `fileffi.c:340, 595, 663` | `fread`, and `fopen`/`opendir`/`readdir` | unbounded on a pipe or a slow device; brief on a regular file holding still — the distinction `ReadAll` already paid for |
+| `soundffi.c:84` | `SDL_LockAudioDevice` | until the audio callback lets go |
+| `graphffi.c:150` | `SDL_RenderPresent` | up to a frame, on vsync |
+| `graphffi.c:104` | `SDL_Init` | a display or audio device opening |
+| `graphffi.c:245` | `SDL_Delay` | the duration asked for |
+| `crtffi.c:308` | `nanosleep`, the `ReadKey` poll | ten milliseconds |
+| `threadsffi.c:47, 55` | `nanosleep` | up to a day, by its own clamp |
+
+⚠️ **The bounded ones are not exempt.** A ten-millisecond nap is thousands of
+safe points, and a collection waiting on it waits the whole nap — the question
+is not whether a call blocks forever but whether it reaches a safe point, and
+none of these does.
+
+⚠️ **And this is NOT the same list as §4's.** §4 names the calls a *virtual
+thread* must not sit in, which is a liveness question about one carrier and is
+answered by `Yield ()`. This is the list a *carrier* must declare, which is a
+collector question, and it is longer: `SDL_RenderPresent` and
+`SDL_LockAudioDevice` appear here and not there, because blocking the whole
+program for a frame was never a scheduler problem.
+
+---
+
 ## Appendix: how this was gathered
 
 Line references were read from this repository on 2026-12-12 and the static

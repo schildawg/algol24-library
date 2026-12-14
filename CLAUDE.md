@@ -254,6 +254,18 @@ declaration to fit what libm happens to offer. `Trunc` is the worked case: libm'
   `-shared -fPIC` — so `file lib*.so` says Mach-O here and ELF on Linux.
 - ⚠️ **The name must still be the full file name.** `in 'libmathffi'` does
   **not** resolve.
+- ⚠️ **A SHIM THAT CALLS A RUNTIME SYMBOL NEEDS `-undefined dynamic_lookup` ON
+  macOS, AND `build.sh` HAS NEVER PASSED IT.** All eight shims here call libc or
+  SDL and nothing else, so the question had not come up; the first one to call
+  into the processor — `alg_carrier_enter` and its companions — fails at link
+  with `ld: Undefined symbols: _alg_carrier_enter`. The symbol is resolved at
+  `dlopen` time out of the running program, which is the arrangement the `-lm`
+  note below describes, but Mach-O will not *link* a dylib that leaves one
+  undefined without being told to. ELF's default is already this, so it bites
+  macOS only — loudly, at build time, which is the good kind. Measured
+  2026-12-14 on 0.7.7. ⚠️ **The core's build line is incomplete for this**:
+  `-DALG_CARRIERS -lpthread` is what a *program* wanting carriers adds, and a
+  *shim* wanting them needs this flag as well, at a different build step.
 - ⚠️ **POSIX declarations need a feature-test macro, and macOS needs a second
   one.** Under `-std=c11` glibc and musl hide `nanosleep`, `strdup`,
   `localtime_r`, `gmtime_r`, `clock_gettime` and the `drand48` family, where
@@ -1152,7 +1164,7 @@ a line added to their own program's output. Advice, not a floor.
 
 The twelve units other than `reflect` are verified working on **0.2.4**,
 **0.3.0**, **0.3.1**, **0.3.2**, **0.4.1**, **0.6.0**, **0.6.1**, **0.7.0**,
-**0.7.1**, **0.7.2**, **0.7.3** and **0.7.4**, which is current — 0.3.0 unified
+**0.7.1**, **0.7.2**, **0.7.3**, **0.7.4** and **0.7.7**, which is current — 0.3.0 unified
 Char and String equality and broke nothing here, because this library had
 worked around the seam at 44 sites rather than being bitten by it a fifth time;
 0.3.1 added reflection; 0.3.2 closed **L-4, L-5 and L-6**, emptying
@@ -1222,6 +1234,23 @@ clean; the suite compiled and 40 of 40; the whole suite green under
 library's own — a 10 ms wall-clock budget in `Sleep Of Zero …`, which is a claim
 about the processor's speed and misfires only in a diagnostic configuration
 fifty times slow. `NOTES-THREADS.md` §5 carries it.
+
+⚠️ **RE-RUN ON 0.7.7, WHICH MOVED THE COLLECTOR, AND THE CLAIM HOLDS.** That
+release gave each carrier its own arena block, registry segment, free lists,
+text heap and caches — the subsystem L-11 lived in — so a default-interval
+suite would have been the 0.7.3 mistake exactly. Swept instead: fourteen
+intervals × 20 runs × the shipped file and the perturbation × **both dispatch
+loops** — **1,120 runs, 0 failed** — with the red control 20 of 20 red and its
+red **read** rather than counted, the output naming the assertion that was
+inverted. The whole suite is green on both processors at 0.7.7, 14 units,
+`reference: 127 examples run, 0 wrong`. ⚠️ **0.7.5 and 0.7.6 were never
+installed here and are not claimed** — the Cellar went from 0.7.4 to 0.7.7, and
+0.7.6 is a release the core itself found had shipped the carrier primitives
+with the switch off. ⚠️ **Fault 4 did not fire in these 1,120 runs and is NOT
+fixed by that** — it is a wall-clock budget, and 0.7.7 at interval 1 runs about
+1.8 s where the configuration that caught it ran 8.4 s, so the window merely got
+harder to hit. A fault that stops reproducing because the machine got faster has
+not been closed.
 
 ⚠️ **THE SWEEP THAT FINDS A SCHEDULE-SENSITIVE DEFECT IS THE SWEEP THAT MUST
 CONFIRM ITS FIX.** 0.7.3 was verified at the default interval only — the one
