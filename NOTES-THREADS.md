@@ -1478,6 +1478,98 @@ reaches `algc` by the same annotation the six already use — so the
 interpreter's ten-symbol limit stops being a problem without anything being
 widened.
 
+### The three names, agreed 2026-12-14 and being built — not yet shipped
+
+⚠️ **Status: the core's user has cleared it to be built; nothing is in a
+release and one name is still being argued.** Written here as what was agreed
+rather than as a citation, the same way the rest of this file treats the core's
+documents.
+
+| | |
+| --- | --- |
+| `Handoff (Work : Coroutine) : Integer` | a **built-in**, because the FFI cannot carry a Coroutine — which is the whole reason the primitive has to exist. Parks the coroutine and answers an opaque handle. ⚠️ **Its table is a COLLECTOR ROOT, and that is the part nobody else can do**: a parked coroutine is reachable from no guest variable while the shim holds only an integer, so without the core marking it the sweep would take the work out from under the queue. |
+| `C.Raised` | a Coroutine member answering the value that escaped the body. Adds no state — `ObjCoroutine` already carries it and `alg_coroutine_resume` re-raises from it in the guest. A C-side resume cannot re-raise, there being no guest context to raise into, so the value stays where it lives and the member exposes it. |
+| `alg_carrier_resume (handle) : int32_t` | `ALG_EXPORTED`, called by this library's thread after `alg_carrier_enter`, and resuming on the **calling** carrier. `0` yielded, `1` finished, `2` raised. |
+
+⚠️ **`Raised` IS OBJECTED TO ON CORRECTNESS GROUNDS RATHER THAN TASTE, and the
+objection is this repository's own falsey set.** It sits beside `Done`, and
+`Done`, `Finished` and `Terminated` are all Booleans on this surface — so
+`if C.Raised then` reads as "did it raise" and would be **wrong**, `raise`
+carrying any value and `nil`, `False`, the Integer `0` and an ordinal-0 enum
+member all being falsey. `raise 0` would be read as no raise at all, and one
+test here exists precisely because a raise carries a class rather than a
+String. The status code already answers *whether*, so the member only ever
+carries the value and its name should not be able to read as a predicate.
+`Failure` is what `Thread` already calls this exact value, so matching it costs
+nothing and gives the two layers one word.
+
+### ⚠️ THE RELEASE CASE IS NOT HYPOTHETICAL — `WaitFor` ABANDONS A COROUTINE TODAY
+
+The core asked whether the queue ever needs to abandon a parked handle without
+resuming it to completion, since that would need a fourth name. It does, and
+the path is already written and already tested: `Thread.WaitFor` on a
+terminated thread whose body will not finish calls the private `EndNow`, which
+calls `T.Co.Close ()`. `Terminate`'s doc comment promises it — "a body that
+never polls is ended by `WaitFor`, which closes it so that the cleanups still
+run." At level 3 that is a close of a coroutine parked under a handle, after
+which a resume of that handle is **L-11's shape again**.
+
+**Asked for as a rule rather than a fourth name: closing a parked coroutine
+frees its slot.** Three reasons, and the third is the one that decides it:
+
+1. Nothing in `threads.a24` changes, which matters because `EndNow` is the
+   function L-11's regression test exercises.
+2. Two names cannot be mis-ordered. With an explicit release there is a
+   close-then-release and a release-then-close, and one of them is wrong.
+3. ⚠️ **A cleanup may RAISE during the close** — [STM-025], and that raise
+   *replaces* the close; `EndNow` catches it and records it against the thread.
+   An explicit release would be jumped past by that raise, leaking the root in
+   exactly the case where the program is already in trouble. **That is L-11's
+   own cause**: a raise through a close skipping the restore that should have
+   run. ⚠️ **A release that only happens on the happy path is the bug this
+   project spent three releases on.** Inside `Close` it cannot be skipped. If
+   the explicit name is taken anyway, the call goes in a `finally` and that
+   subtlety gets written down rather than assumed.
+
+### ⚠️ A parked thread must be owned by exactly one carrier, and that race is ours
+
+The rule above does not cover closing a coroutine another carrier is *currently
+inside*. That is not the core's problem but this queue's: a per-thread state
+word — queued / running / finished — compare-and-swapped between the waiter and
+the carrier, so that `WaitFor` cannot close one that is mid-resume. ⚠️ **This
+is what the interlocked three and the shim-owned eight aligned bytes are
+actually for**, and the fact that the cell requirement and this race answer each
+other is the best evidence so far that the shape is right.
+
+### What is proven today: registration, on all three processors
+
+The half of carriers that is this library's needs nothing further from the
+core, and was measured rather than assumed. A shim here makes a pthread; that
+thread calls `alg_carrier_enter` and is answered **slot 1** where the main
+thread holds 0; it declares itself blocking for the whole time it is idle,
+since ⚠️ **a thread running no guest code reaches no safe point at all**, so
+declaring it running would be a lie the collector waits on. The guest then
+allocates 20,000 Buffers collecting at every safe point.
+
+Swept rather than run once, a liveness property needing repetition: four
+collection intervals including 0 and 1, 20 runs each, on `algc`, `algvm` and a
+compiled binary — **240 runs, 240 passes, 0 hangs**, byte-identical output
+three ways.
+
+⚠️ **AND THE RED CONTROL HANGS, WHICH IS WHAT MAKES THE WRAPPER LOAD-BEARING
+RATHER THAN CARGO-CULT.** The same program with blocking undeclared hangs on all
+three processors, killed at 30 s. The core's warning was "no diagnostic, no exit
+code, nothing to grep"; measured here it is worse — ⚠️ **there is NO PARTIAL
+OUTPUT EITHER.** The program prints a line *before* the carrier is started and
+that line never appears, stdout still being buffered when the process is killed.
+So the natural first instinct — add prints and find where it stopped — produces
+nothing at all.
+
+⚠️ **That red stays a measurement and does NOT become a test.** A test that
+hangs takes `./test.sh` with it and the suite has no timeout, which is the same
+call `crt` makes about needing a tty. It is recorded here instead, which is what
+this section is for.
+
 ### ⚠️ THE QUEUE MUST NOT ASSUME A HANDLE IS PORTABLE BETWEEN CARRIERS
 
 The core has **not measured** whether a coroutine suspended on one OS thread
@@ -1509,6 +1601,37 @@ a property. A queue designed around free migration, validated on a machine
 where the hazard happens not to fire, would be a claim rather than a
 measurement — and the failure it hid would be a wrong answer in a background
 task, which is the worst shape available.
+
+### ⚠️ MIGRATION MUST BE REFUSABLE PER THREAD EVEN IF IT WORKS PERFECTLY
+
+A decision that holds under **both** answers to the core's measurement, and so
+is worth taking before it comes back. §4 already names four units that cannot
+leave one carrier — `graph`, `crt`, `sound` and `random` — and those are not
+collector questions:
+
+- SDL requires rendering on the thread that created the window, and Cocoa
+  requires the main thread. A thread **stolen** mid-flight and resumed
+  elsewhere would then call SDL from the wrong one, which SDL documents as
+  undefined rather than slow.
+- `random` is worse because it is silent. Two carriers drawing from one stream
+  interleave it and seed-determinism dies — and that determinism is a
+  **documented** property of this library, measured bit-identical over 4000
+  draws across four seeds when `randomffi.c` took the generator over. It would
+  not crash; it would answer different numbers for the same seed.
+
+⚠️ **So a free-migration result does NOT mean free migration.** Stealing has to
+be refusable for a given thread whatever the TLS answer turns out to be, which
+means the `Thread` surface needs a way to say "this one stays where it is"
+under either outcome. That is the one piece of the level-3 surface that can be
+designed now rather than after the measurement, and ⚠️ **it is required for
+correctness rather than offered as a tuning knob** — the opposite of how an
+affinity setting usually reads.
+
+What cannot be designed yet is the rest of it. If work migrates, the carrier
+count is the only knob a consumer needs; if it cannot, which carrier a thread
+runs on becomes visible to the consumer and the surface has to let them choose.
+Those are different surfaces, so the rest waits rather than being designed
+twice.
 
 ### ⚠️ The interlocked cell will not be a Pointer this library hands out
 
