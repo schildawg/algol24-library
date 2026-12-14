@@ -291,6 +291,19 @@ declaration to fit what libm happens to offer. `Trunc` is the worked case: libm'
   need no `-undefined dynamic_lookup` and cannot acquire the mid-run abort
   above; and `dlsym` is never undefined in practice however it is linked,
   because whatever loaded the shim did so with `dlopen`.
+  ⚠️ **AND THE PRIMITIVE THEY PROBE HAD A LEAVE-SIDE DEADLOCK FROM THE DAY IT
+  WAS WRITTEN, WHICH IS A FLOOR AND NOT A FOOTNOTE.** Leaving a span
+  decremented the blocking count and then waited without counting itself as
+  parked, so a collector already waiting on `parked + blocking` waited for a
+  thread waiting for it. Fixed in the core on 2026-12-14 and **not in 0.7.7**.
+  It is latent here only because this library has one carrier and never starts
+  a second, so no concurrent collector exists to wait — the same ground the
+  commit that added the thirteen declarations stood on when it claimed
+  inertness. **The release carrying that fix is therefore a floor for anything
+  this library runs on a second carrier**, and the thirteen wrappers become
+  load-bearing and hazardous on the same day. None of the thirteen can nest
+  inside the runtime's own eleven declared spans, every one being pure C
+  between its enter and its leave with no call back into the runtime.
   ⚠️ **ONE variable carries the whole handshake and is never left NULL once
   resolved.** A reader sees either NULL, and probes again harmlessly, or a
   pointer it can call. A separate "have we looked yet" flag would need ordering

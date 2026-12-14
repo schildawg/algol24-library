@@ -1954,6 +1954,137 @@ instrument could not tell them apart. The real machine was the only thing that
 answered — the same point as the suite being this repository's only instrument,
 one layer down.
 
+### ⚠️ `Handoff` IS IN THE LANGUAGE AND IS NOT IN THIS REPOSITORY, WHICH IS THE WHOLE OF TODAY'S POSITION
+
+Two of the sections above are superseded, and are kept rather than corrected.
+The built-in that was **withheld** is in, as `Handoff (Work) : Integer`
+[RT-040], answering an opaque handle that is never 0 so that a cell holding
+none cannot name the first thing parked — and **parking is uniform on all three
+processors**, which is what the earlier reading had wrong and what let it ship.
+Whether a carrier can *run* the work is the runtime's business, and no program
+can provoke the difference from inside the language, a carrier coming from
+outside it.
+
+And the blocker that section named — per-carrier state in two processors — was a
+prerequisite finished early rather than the gate. The machine **has** it,
+eighteen variables and `carrier var` at +7% on `Fib`, and still refuses:
+`alg_carrier_call` runs the work through `alg_call`, which runs what the *host*
+can call, and a callable is a `VmClosure` under the machine and an
+`ObjFunction` under the tree walker, both guest instances of those processors'
+own classes. ⚠️ **So each processor needs ITSELF to run its own work**, and what
+remains is an entry hook per processor rather than state — the shape
+`alg_answer_close` already uses, a callback registered at start-up that
+`alg_carrier_call` prefers when present.
+
+⚠️ **NONE OF IT IS REACHABLE HERE, AND THAT IS A MEASUREMENT RATHER THAN A
+COMPLAINT.** Taken 2026-12-14 against the installed 0.7.7, which is the only
+release in the Cellar:
+
+| | |
+| --- | --- |
+| `var H := Handoff (Work);` | `Uncaught: Undefined variable 'Handoff'.` under **both** `algc` and `algvm` |
+| `nm -gU` on either processor | `alg_carrier_blocking`, `_enter`, `_leave`, `_park` and the three interlocked — and **no `alg_carrier_call`** |
+
+So the **running** half of level 3 is unreleased rather than merely the built-in:
+at 0.7.7 a carrier can register, park, declare blocking and do interlocked
+arithmetic, and cannot be handed work at all. ⚠️ **"In the language as of now"
+means in the core's working tree**, and this repository cannot build the
+compiler — `algc` is a tool on `PATH` and is treated as one. That is the rule
+that already makes this file a record of what was *agreed* rather than a
+citation, applied to a primitive instead of to a document: **a name read from a
+working tree is not a name this library can call.** Nothing on the agreed
+surface can be written against it until a formula ships it, and writing it
+untested is the one thing `CLAUDE.md` forbids outright.
+
+⚠️ **This is NOT the compiled-only objection a second time.** That one was about
+what a green could be read to mean. This one is that there is nothing to run at
+all: the primitive answers `Undefined variable` on both instruments here, so
+there is no green and no red to read, and a unit written against it would be
+neither tested nor testable.
+
+### ⚠️ THE TREE WALKER'S REFUSAL IS A DECISION NOW, AND THE SUITE HAS NO SHAPE FOR IT
+
+Settled by the core on 2026-12-14, by decision rather than by omission: the tree
+walker keeps one environment per `Interpreter`, `Interpreter.a24`'s own test
+blocks construct an Interpreter **inside** a running one — so a module-level
+per-carrier copy would have the inner constructor clobber the outer's and break
+the compiler's own suite — and making it per-instance *and* per-carrier is about
+eighty-five sites across `LookupVariable` and the visitors, in the processor
+everything else is measured against. Judged not worth it, and that judgement is
+not argued with here: it is their cost and their instrument.
+
+What it leaves is `algc --test` parking a handle and refusing to **run** work,
+by name: `A carrier can run only compiled work; compile the program.`
+
+⚠️ **The cost lands on the suite, and the suite has no shape for it.**
+`algc --test` is `./test.sh`'s first pass and the default everywhere else, and
+**a test cannot ask which processor it is on** — `ParamStr (0)` answers the
+`.a24` source path under the interpreter and the machine alike, which is already
+recorded. So a test that hands a carrier work under the tree walker **fails**
+with that refusal; it does not skip. Three shapes are available and all three
+are bad:
+
+| | |
+| --- | --- |
+| let it fail under `algc` | `./test.sh`'s default pass goes red for something that is not a fault, which is how a suite stops being read |
+| `try` the call and pass on either the work *or* the named refusal | a green that cannot fail — the rule this repository has paid for twice |
+| keep carrier-running tests out of the unit's suite entirely | there is no compiled-only and no machine-only test path here, which is the compiled-only objection again |
+
+⚠️ **So the ask is a PREDICATE, asked BEFORE the call rather than a code read
+after it.** Something a test can put the question to — whether a carrier on this
+processor can be handed work — so that the test branches and **says it skipped**.
+That is exactly what `graph`'s `ALGOL24_LIB` test does, and why
+`--test graph.a24` answers 431 whether or not the variable is set: a skip that
+is visible is a measurement, where a pass on either branch is not.
+
+⚠️ **A third status code out of `alg_carrier_call` is NOT a substitute, and it
+is the tempting answer** — it is cheaper for the core and needs no new name. It
+is read **after** the call, and a test that has already made the call has no
+honest verdict left to give: it cannot separate "this processor declined" from
+"the work did not run", which is the thing it was asserting. The code is still
+worth having, so the shim is total over what it is told; it is simply not the
+thing the test needs.
+
+### ⚠️ THE LEAVE-SIDE DEADLOCK IN `alg_carrier_blocking` IS A FLOOR FOR THE CONCURRENT HALF
+
+Reported by the core on 2026-12-14 and present from the day the primitive was
+written. **Leaving** a span decrements `world_blocking` and then waits, without
+counting itself as parked while it waits — so a collector already waiting on
+`parked + blocking` waits for a thread that is itself waiting for that
+collector. Named on both sides in one `thread backtrace all`. Fixed there with
+two gate checks, each seen red for its own cause and green for the other's: one
+slow read for the declaration side, many short reads against a looping collector
+for the unwind. A span is left on every way out, a raise included — `AlgFrame`
+records the depth and `alg_raise` unwinds to it, as it already does for the root
+and hold stacks — so a `file_error` out of a wrapped read no longer leaves the
+world stopped.
+
+⚠️ **The thirteen declarations in five shims sit on exactly that primitive, and
+the fix is NOT in 0.7.7.** What makes it latent here rather than live is the
+same thing the core named: this library has one carrier and never starts a
+second, so there is no concurrent collector to wait on — which is also the
+ground on which the commit that put the declarations in claimed inertness.
+⚠️ **That stops being true at the first line of the concurrent half**, which is
+the whole of level 3. So the release carrying the leave-side fix is a **floor**
+for anything this library runs on a second carrier rather than a courtesy, and
+the thirteen wrappers go from inert to load-bearing and hazardous on the same
+day. What made it live on the core's side is the runtime declaring its own
+blocking I/O — eleven spans, `fopen` through the console and the error stream,
+with four left undeclared deliberately — where before it the only declarations
+anywhere were these thirteen.
+
+⚠️ **There is no nesting question for the thirteen**, which is worth saying so
+it is not re-derived: every one of them is pure C between the enter and the
+leave, with no call back into the runtime, so none can find itself inside one of
+the eleven. `world_blocking` is a count in any case.
+
+⚠️ **AND THE AUTHOR OF THE RULE WAS CAUGHT BY IT**, which is the part to keep:
+the core's own probe joined a thread in `stop_collector` without declaring
+blocking, and the deadlock moved straight into their shim. The mandatory wrapper
+is mandatory for its author too — and that is the argument for the probe helper
+being one shape copied per file rather than a rule each of thirteen sites
+remembers.
+
 ## Appendix: how this was gathered
 
 Line references were read from this repository on 2026-12-12 and the static
