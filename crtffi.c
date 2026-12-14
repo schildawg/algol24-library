@@ -44,6 +44,69 @@
 #endif
 #include <time.h>
 
+#ifdef _WIN32
+#include <windows.h>
+#else
+#include <dlfcn.h>
+#endif
+
+/* Declaring a blocking call to the carrier roster, when there is one.
+ *
+ * A thread entering a call that reaches no safe point must say so, or a
+ * collection started from another carrier waits on it forever. Measured: the
+ * hang has no diagnostic, no exit code and no partial output, the line printed
+ * before the call dying buffered -- so adding prints to find where it stopped
+ * produces nothing at all. The main execution is on the roster as well, so a
+ * nap on the main thread is in scope for the rule exactly as a carrier's is.
+ *
+ * The primitive is PROBED rather than declared, which keeps this unit's
+ * compiler floor where it is. An undefined `alg_carrier_blocking` would stop
+ * the shim loading against every release older than the primitive, and the
+ * rule here is that a floor is worth paying for a consumer-visible benefit and
+ * not otherwise. Absent, declaring blocking is a no-op, which is the right
+ * answer rather than a fallback: a processor without carriers has no roster to
+ * wait on. It also means this file needs no `-undefined dynamic_lookup`, and
+ * so cannot acquire that flag's mid-run `missing symbol called`.
+ *
+ * `dlsym` is never undefined in practice however it is linked, because the
+ * thing that loaded this file did so with `dlopen`.
+ *
+ * ONE variable carries the whole handshake, and it is never left NULL once
+ * resolved: a thread reads either NULL, and probes again harmlessly, or a
+ * pointer it can call. A second flag would need ordering between two writes,
+ * and a reader seeing the flag before the pointer would skip the declaration
+ * and hang -- which is the one failure this code exists to prevent.
+ */
+static void alg_blocking_absent (int entering)
+{
+    (void) entering;
+}
+
+static void (*alg_blocking_fn) (int) = NULL;
+
+static void alg_blocking (int entering)
+{
+    void (*fn) (int) = alg_blocking_fn;
+
+    if (fn == NULL)
+    {
+#ifdef _WIN32
+        *(void **) (&fn) = (void *) GetProcAddress (GetModuleHandleA (NULL),
+                                                    "alg_carrier_blocking");
+#else
+        *(void **) (&fn) = dlsym (RTLD_DEFAULT, "alg_carrier_blocking");
+#endif
+        if (fn == NULL)
+        {
+            fn = alg_blocking_absent;
+        }
+
+        alg_blocking_fn = fn;
+    }
+
+    fn (entering);
+}
+
 /* ------------------------------------------------------ the host's six -- */
 /*
  * Everything below this point is one implementation, and these six primitives
@@ -204,14 +267,20 @@ static int64_t tty_read_byte (void)
     unsigned char c;
     DWORD         n = 0;
 
-    if (!ReadFile (h, &c, 1, &n, NULL) || n != 1) return -1;
+    alg_blocking (1);
+    BOOL ok = ReadFile (h, &c, 1, &n, NULL);
+    alg_blocking (0);
+
+    if (!ok || n != 1) return -1;
 
     return (int64_t) c;
 }
 
 static void tty_sleep_ms (int64_t millis)
 {
+    alg_blocking (1);
     Sleep ((DWORD) millis);
+    alg_blocking (0);
 }
 
 static int tty_write (const char *bytes, size_t len)
@@ -293,7 +362,11 @@ static int tty_raw (int on)
 static int64_t tty_read_byte (void)
 {
     unsigned char c;
-    ssize_t       n = read (0, &c, 1);
+    ssize_t       n;
+
+    alg_blocking (1);
+    n = read (0, &c, 1);
+    alg_blocking (0);
 
     return n == 1 ? (int64_t) c : -1;
 }
@@ -305,7 +378,9 @@ static void tty_sleep_ms (int64_t millis)
     t.tv_sec  = (time_t) (millis / 1000);
     t.tv_nsec = (long) ((millis % 1000) * 1000000L);
 
+    alg_blocking (1);
     nanosleep (&t, NULL);
+    alg_blocking (0);
 }
 
 static int tty_write (const char *bytes, size_t len)

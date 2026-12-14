@@ -275,6 +275,64 @@ declaration to fit what libm happens to offer. `Trunc` is the worked case: libm'
   the FFI reports properly as `No foreign symbol`. What catches it is this
   file's own rule that every `external` gets a test asserting a known value:
   such a test aborts rather than failing, and the suite reads an abort as red.
+- ⚠️ **AND THE FIVE SHIMS THAT DECLARE BLOCKING DO NOT USE THAT FLAG — THEY
+  PROBE, WHICH IS THE HOUSE PATTERN NOW.** `crtffi.c`, `dosffi.c`, `fileffi.c`,
+  `graphffi.c` and `threadsffi.c` each carry a private `alg_blocking` that
+  resolves `alg_carrier_blocking` with `dlsym (RTLD_DEFAULT, …)` —
+  `GetProcAddress (GetModuleHandleA (NULL), …)` on Windows — caches it, and
+  no-ops when it is absent. A copy per file rather than a shared header, the
+  same call this file makes about `crt` duplicating `graph`'s constants.
+  ⚠️ **The point of probing is the FLOOR**: four of those five sit at 0.1.6 or
+  0.6.0, and an undefined `_alg_carrier_blocking` would stop them loading
+  against every release older than the primitive — a floor paid so that a
+  terminal program that beeps can declare a nap it will never make from a
+  carrier, which fails this file's own consumer-visible-benefit test. Two
+  things fall out: a probed symbol is **not** an undefined one, so those five
+  need no `-undefined dynamic_lookup` and cannot acquire the mid-run abort
+  above; and `dlsym` is never undefined in practice however it is linked,
+  because whatever loaded the shim did so with `dlopen`.
+  ⚠️ **ONE variable carries the whole handshake and is never left NULL once
+  resolved.** A reader sees either NULL, and probes again harmlessly, or a
+  pointer it can call. A separate "have we looked yet" flag would need ordering
+  between two writes, and a reader seeing the flag before the pointer would
+  skip the declaration and **hang** — the one failure the code exists to
+  prevent, reintroduced by the bookkeeping meant to make it cheap.
+  ⚠️ **A GREEN HERE IS UNREADABLE WITHOUT A REPORTER.** A shim that resolved
+  the primitive and a shim that silently took the no-op path both nap and both
+  answer correctly, so "it worked" does not say which ran. The scratch control
+  carries a function answering which branch the probe took, and reads `-1`
+  before any call, `1` where the symbol is there and `0` where it is not, on
+  both processors. Without it the check proves only that nothing crashed.
+- ⚠️ **THE AUDIT OF BLOCKING CALLS MUST READ THE PLATFORM BRANCHES, NOT GREP
+  FOR THE POSIX NAMES.** The first pass here found nine calls and the real
+  number is thirteen: `nanosleep|read (|posix_spawn|SDL_Delay` cannot see
+  `Sleep`, `ReadFile` or `WaitForSingleObject`, and `crtffi.c` and `dosffi.c`
+  each carry a whole second implementation behind `#ifdef _WIN32` — a Windows
+  `tty_read_byte` and `tty_sleep_ms` beside the POSIX pair, a Windows
+  `alg_libdos_spawn` beside the POSIX one. **A `#else` arm is invisible to a
+  grep for the names in the `#if` arm**, and on this host only one of the two
+  ever compiles. `file`'s copy loop is wrapped whole rather than per read, so
+  its `fwrite` is covered as well — a tenth call the name-based audit missed
+  for the same reason. All five cross-compile for Windows with mingw-w64,
+  `-Wall -Wextra`, 0 warnings, and the object file references both
+  `WaitForSingleObject` and `GetProcAddress`, which is the gate proving that
+  branch really compiled rather than being skipped.
+- ⚠️ **DECLARING BLOCKING WHILE HOLDING A POINTER INTO A GUEST Buffer IS SAFE,
+  AND THAT IS A PROPERTY THIS LIBRARY NOW DEPENDS ON.** Two of the thirteen
+  sites — `alg_libfile_read_into` and `alg_libfile_read` — hold `into` across
+  the call, and before the declaration they were safe by construction because
+  the collector **waited** for the thread. Declaring blocking lets a collection
+  run concurrently, so it is the declaration that creates the question. The
+  core's answer, checked on the collection paths rather than reasoned about: a
+  body's address is **stable** across a collection, and that is part of the
+  foreign-call contract rather than an implementation detail — `alg_buffer_bytes`
+  is in `algol.h` and generated code calls it, so every foreign call that takes
+  a Buffer already hands C a raw interior pointer and a moving collector would
+  invalidate all of them at once. ⚠️ **Two things DO move or free those bytes
+  and neither is a collection**: `buffer_reserve` reallocs when something
+  appends past the capacity, and `Free` releases them outright. Neither is
+  changed by the declaration, and both are an **ownership** question — one
+  owner at a time — rather than a collector one.
 - ⚠️ **A SHIM IS BUILT ONCE AND CANNOT KNOW WHETHER ITS CONSUMER WANTED
   CARRIERS, so a blocking declaration has to be safe with them off.**
   `build.sh` builds `lib*ffi.so` knowing nothing about the program that will

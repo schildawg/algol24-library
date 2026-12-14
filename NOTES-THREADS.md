@@ -1805,6 +1805,155 @@ catches it here is this repository's existing rule that every `external` gets a
 test asserting a known value: such a test **aborts** rather than failing, and
 the suite reads an abort as red, no `All N tests passed` line being printed.
 
+### The blocking declaration is in: thirteen calls in five shims, probed rather than linked
+
+Written 2026-12-14, after the core confirmed that the unconditional declaration
+is intended and that `alg_carrier_blocking` is present in every build and does
+nothing without carriers — with a comment beside its definition naming these
+five shims and saying not to symmetrise it. Only `enter` can lie about what it
+did, so only `enter` refuses.
+
+⚠️ **THE AUDIT SAID NINE AND THE REAL NUMBER IS THIRTEEN, because the first
+pass grepped for the POSIX names.** `nanosleep|read (|posix_spawn|SDL_Delay`
+cannot see `Sleep`, `ReadFile` or `WaitForSingleObject`, and `crtffi.c` and
+`dosffi.c` each carry a whole second implementation behind `#ifdef _WIN32`.
+**A `#else` arm is invisible to a grep for the names in the `#if` arm**, and on
+this host only one of the two ever compiles, so nothing would have shown it.
+
+| | declared |
+| --- | --- |
+| `crtffi.c` | POSIX `read` and `nanosleep`, **and** Windows `ReadFile` and `Sleep` |
+| `dosffi.c` | `posix_spawn`, `waitpid`, **and** Windows `WaitForSingleObject` |
+| `fileffi.c` | both `fread`s into a guest Buffer, and the copy loop wrapped whole — so its `fwrite` is covered too, a tenth call the name-based audit missed for the same reason |
+| `graphffi.c` | `SDL_Delay` |
+| `threadsffi.c` | the nap, both branches |
+
+**Probed, not linked, and the reason is the floor.** Each shim carries its own
+private `alg_blocking`, resolving `alg_carrier_blocking` through
+`dlsym (RTLD_DEFAULT, …)` — `GetProcAddress` on Windows — and no-opping when it
+is absent. A copy per file rather than a shared header, the same call this
+repository already makes about `crt` duplicating `graph`'s constants. Four of
+the five sit at a 0.1.6 or 0.6.0 floor, and an undefined `_alg_carrier_blocking`
+would stop them loading against every release older than the primitive — a floor
+paid so that a terminal program that beeps can declare a nap it will never make
+from a carrier, which fails this repository's own consumer-visible-benefit test.
+The core withdrew the direct call on that argument.
+
+Two things fall out, and the second was not the point of the choice:
+
+- A probed symbol is **not** an undefined one, so these five need no
+  `-undefined dynamic_lookup` and therefore cannot acquire that flag's mid-run
+  `missing symbol called` with an empty stdout. The flag stays needed for the
+  carriers shim alone, where `alg_carrier_enter` must fail **loudly** — which is
+  the core's own asymmetry argument arriving from the other end.
+- `dlsym` is never undefined in practice however it is linked, because whatever
+  loaded the shim did so with `dlopen`.
+
+⚠️ **ONE VARIABLE CARRIES THE WHOLE HANDSHAKE AND IS NEVER LEFT NULL ONCE
+RESOLVED.** A reader sees either NULL, and probes again harmlessly, or a pointer
+it can call. A separate "have we looked yet" flag would need ordering between
+two writes, and a reader seeing the flag before the pointer would skip the
+declaration and **hang** — the one failure this code exists to prevent,
+reintroduced by the bookkeeping meant to make it cheap. The same shape as a
+release that only happens on the happy path.
+
+### ⚠️ WHAT THAT CHANGE IS ENTITLED TO CLAIM IS THAT IT DOES NOTHING
+
+The thirteen wrappers **cannot be seen red in either direction today**, and
+saying so is part of shipping them. The hang needs one thread blocking
+undeclared while another wants a collection; the only thing reaching a safe
+point is guest code, which today only main runs — so main napping undeclared
+stalls nobody, and a carrier cannot reach a library shim at all while it runs no
+guest code. There is no positive test to write until the core's two processors
+land.
+
+So the claim is **inertness**, which is measurable and was measured: the whole
+suite, both processors, captured before the patch and after, and
+**byte-identical** — 14 units, `reference: 127 examples run, 0 wrong`,
+`example: 24 lines, identical interpreted and both ways compiled`, twice. The
+build stamp is what makes that green mean anything: `test.sh` refuses to run
+unless the resolved shim's stamp matches the sources, and it matches the patched
+ones, so the suite ran against this C and not an installed snapshot. All five
+also cross-compile for Windows with mingw-w64 at `-Wall -Wextra`, **0 warnings**,
+and the object file references both `WaitForSingleObject` and `GetProcAddress`,
+which is the gate proving that branch really compiled rather than being skipped.
+
+⚠️ **AND THE ABSENT PATH'S FIRST GREEN WAS UNREADABLE, WHICH IS THE LESSON
+WORTH KEEPING.** Two shims, one resolving the primitive and one with the symbol
+name mangled, both napped and neither hung — and that proved nothing, because a
+build that declares blocking and a build that silently takes the no-op path are
+indistinguishable from outside. Both are "it worked". The scratch copies now
+carry a reporter answering which branch the probe took:
+
+```console
+before any nap:  present -1  absent -1   (-1 = never looked)
+nap 20 answered 20 and 20
+after the naps:  present  1  absent  0   (1 = resolved, 0 = not there)
+```
+
+Lazy before the first call, genuinely resolved in the real shim, genuinely
+no-op in the other, on the interpreter and the machine alike. The reporter stays
+out of the shipped shims, being test-only surface.
+
+### ⚠️ NON-MOVING IS A PROPERTY THIS LIBRARY NOW DEPENDS ON, AND THE DECLARATION IS WHAT CREATED THE QUESTION
+
+Two of the thirteen sites hold a raw pointer into a guest Buffer for the
+duration of the call — `alg_libfile_read_into` and `alg_libfile_read`, both
+reading straight into `into`. Before the declaration they were safe **by
+construction**, because the collector waited for the thread. Declaring blocking
+lets a collection run concurrently, so the hazard is created by the fix rather
+than inherited: a raw pointer, correct when taken, invalid after a collection,
+is `DEFECTS.md` L-11's exact shape, and `ALG_POISON=1` would hide it the same
+way.
+
+The core checked the collection paths rather than reasoning about them, and the
+answer is a contract rather than a current fact: a body's address is **stable**
+across a collection, because `alg_buffer_bytes` is in `algol.h` and generated
+code calls it, so every foreign call taking a Buffer already hands C a raw
+interior pointer and a moving collector would invalidate all of them at once.
+The word in the sweep that would worry a reader — "sweep and compact" — is about
+the **registry**, an array of pointers from which released entries are removed so
+a collection costs O(live); the bodies it points at do not move.
+
+⚠️ **Two things DO move or free those bytes, and neither is a collection.**
+`buffer_reserve` reallocs when something appends past the capacity, and `Free`
+releases them outright. Neither is changed by the declaration, and both are an
+**ownership** question rather than a collector one — one owner at a time, which
+is the same answer the queue's state word already gives. A program calling
+`Free` on a Buffer a shim is reading into is the identical hazard with no
+carrier in it at all.
+
+### `carrier var` — asked about the exposure, and withdrew the question
+
+The core's intent is a context-sensitive `carrier` before a top-level `var`,
+the way `extension` is permission rather than a new kind of declaration: an
+ordinary global to every processor but the C back end, which is sound precisely
+because the other two cannot run two carriers anyway. The spelling is right and
+was not argued with — it names the owner, and the owner is the whole content of
+the feature.
+
+What was argued is the **exposure**, because per-carrier is not per-thread: a
+virtual thread that migrates reads a different copy, so a guest reaching for
+`carrier var Depth : Integer;` to hold thread state would be silently wrong, and
+this library already requires migration to be refusable per thread for exactly
+that family of reasons. The core kept it public on a better argument: **the
+parser accepts it, so it is language, and language the specification does not
+describe is worse than language it warns about** — a magic internal marking
+honoured only for the machine's own source would be an undocumented dialect.
+What changed is the rule's content rather than its existence: [VAR-019] will say
+outright that the copy belongs to the carrier and that nothing a thread owns
+belongs in one. That reaches more people than a note here would.
+
+The demand behind it is measured rather than speculative: `vm/Vm.a24` keeps
+**eighteen** module-level variables that have to be per-execution, and making
+them per-carrier costs **+4.4%** on `Fib (27)`, where this repository's own
+figure for six thread-locals had been +16%. ⚠️ **The microbenchmark that priced
+it said all three candidates were identical and was worthless**: with no call in
+the loop the compiler hoists every thread-local lookup out of it, so the
+instrument could not tell them apart. The real machine was the only thing that
+answered — the same point as the suite being this repository's only instrument,
+one layer down.
+
 ## Appendix: how this was gathered
 
 Line references were read from this repository on 2026-12-12 and the static

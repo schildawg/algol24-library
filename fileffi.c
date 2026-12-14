@@ -57,6 +57,69 @@
 #include <dirent.h>
 #include <sys/stat.h>
 
+#ifdef _WIN32
+#include <windows.h>
+#else
+#include <dlfcn.h>
+#endif
+
+/* Declaring a blocking call to the carrier roster, when there is one.
+ *
+ * A thread entering a call that reaches no safe point must say so, or a
+ * collection started from another carrier waits on it forever. Measured: the
+ * hang has no diagnostic, no exit code and no partial output, the line printed
+ * before the call dying buffered -- so adding prints to find where it stopped
+ * produces nothing at all. The main execution is on the roster as well, so a
+ * nap on the main thread is in scope for the rule exactly as a carrier's is.
+ *
+ * The primitive is PROBED rather than declared, which keeps this unit's
+ * compiler floor where it is. An undefined `alg_carrier_blocking` would stop
+ * the shim loading against every release older than the primitive, and the
+ * rule here is that a floor is worth paying for a consumer-visible benefit and
+ * not otherwise. Absent, declaring blocking is a no-op, which is the right
+ * answer rather than a fallback: a processor without carriers has no roster to
+ * wait on. It also means this file needs no `-undefined dynamic_lookup`, and
+ * so cannot acquire that flag's mid-run `missing symbol called`.
+ *
+ * `dlsym` is never undefined in practice however it is linked, because the
+ * thing that loaded this file did so with `dlopen`.
+ *
+ * ONE variable carries the whole handshake, and it is never left NULL once
+ * resolved: a thread reads either NULL, and probes again harmlessly, or a
+ * pointer it can call. A second flag would need ordering between two writes,
+ * and a reader seeing the flag before the pointer would skip the declaration
+ * and hang -- which is the one failure this code exists to prevent.
+ */
+static void alg_blocking_absent (int entering)
+{
+    (void) entering;
+}
+
+static void (*alg_blocking_fn) (int) = NULL;
+
+static void alg_blocking (int entering)
+{
+    void (*fn) (int) = alg_blocking_fn;
+
+    if (fn == NULL)
+    {
+#ifdef _WIN32
+        *(void **) (&fn) = (void *) GetProcAddress (GetModuleHandleA (NULL),
+                                                    "alg_carrier_blocking");
+#else
+        *(void **) (&fn) = dlsym (RTLD_DEFAULT, "alg_carrier_blocking");
+#endif
+        if (fn == NULL)
+        {
+            fn = alg_blocking_absent;
+        }
+
+        alg_blocking_fn = fn;
+    }
+
+    fn (entering);
+}
+
 /* ------------------------------------------------------------- the paths -- */
 /*
  * Every path this file touches goes through the seven below, and they are
@@ -337,8 +400,12 @@ int64_t alg_libfile_read_into (int64_t handle, void *into, int64_t offset,
     if (handles[handle] == NULL) return -1;
     if (into == NULL || offset < 0 || max <= 0) return 0;
 
+    alg_blocking (1);
+
     size_t got = fread ((char *) into + offset, 1, (size_t) max,
                         handles[handle]);
+
+    alg_blocking (0);
 
     return (int64_t) got;
 }
@@ -592,7 +659,9 @@ int64_t alg_libfile_read (const char *path, void *into, int64_t max)
 
     if (f == NULL) return -1;
 
+    alg_blocking (1);
     size_t got = fread (into, 1, (size_t) max, f);
+    alg_blocking (0);
 
     fclose (f);
 
@@ -658,6 +727,8 @@ int64_t alg_libfile_copy (const char *from, const char *to)
     char    block[65536];
     int64_t ok = 1;
 
+    alg_blocking (1);
+
     while (1)
     {
         size_t got = fread (block, 1, sizeof block, in);
@@ -666,6 +737,8 @@ int64_t alg_libfile_copy (const char *from, const char *to)
 
         if (fwrite (block, 1, got, out) != got) { ok = 0; break; }
     }
+
+    alg_blocking (0);
 
     if (ferror (in)) ok = 0;
     if (fclose (out) != 0) ok = 0;
