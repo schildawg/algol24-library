@@ -359,6 +359,49 @@ declaration to fit what libm happens to offer. `Trunc` is the worked case: libm'
   shim may declare blocking unconditionally. That matters because the core put
   the main execution on the carrier roster the same day, which brings
   `threads`' own nap into scope for the rule.
+- ⚠️ **A RAISE OUT OF HANDED-OFF WORK UNWINDS THROUGH THE C FRAME, SO PARK A
+  CATCHER AND NEVER A BODY.** `alg_carrier_call` is documented as answering `0`
+  for returned and `2` for raised, and ⚠️ **the `2` is unreachable**: measured
+  on 0.8.0 with counters either side of the call, a `raise` inside the work
+  leaves the wrapper **entered 1, left 0**, the status variable untouched at its
+  sentinel, and the value arriving in the guest `try` **around the foreign
+  call** — a raised instance with its `ClassName` intact. So it is an ordinary
+  guest raise passing through. ⚠️ **The consequence is a hang, not a wrong
+  answer**: a carrier body written the obvious way, `enter` then `call` then
+  `leave`, **loses its `leave`**, the carrier stays on the roster, and the next
+  collection waits on a thread that will never answer — the same no-diagnostic,
+  no-exit-code, empty-stdout failure the blocking rule exists to prevent,
+  arriving by a different door. The defence is the guest's: `threads` parks a
+  private `Parcel.Run` whose whole content is a `try` around the consumer's
+  body, so nothing reaches the boundary, the status really is only ever `0`,
+  and the `leave` is reached. ⚠️ **Two further properties of a handle, neither
+  briefed and both the queue's business:** it is **single-use** — `runnable` 1
+  before, 0 after, and a second call raises `That handle names no handed-off
+  work.` — and there is **no discard primitive**, so a handle parked where
+  nothing can run it is a permanent entry in a collector root. That is every
+  handle on the tree walker, which is why `CarriersRunWork` settles its verdict
+  **once** and keeps it. And `runnable` answers the same `0` for *spent* and for
+  *this processor refuses*, so it is safe to ask on a fresh handle and wrong to
+  consult per item in a dispatcher, which would read a refusing processor as an
+  empty queue and drop work while reporting success.
+- ⚠️ **ONLY `alg_carrier_enter` NEEDS `-DALG_CARRIERS`.** Compiled twice from
+  one source on 0.8.0: without the switch `Handoff` answers a handle,
+  `alg_carrier_runnable` answers 1 and `alg_carrier_call` **runs the work**, on
+  the calling thread, which is the only carrier there is. So the asymmetry this
+  file records for `alg_carrier_blocking` extends to three of the five names,
+  and a once-built shim's conditional problem is the one call that starts a
+  thread.
+- ⚠️ **A CARRIER TEST ASSERTS THE REFUSAL RATHER THAN SKIPPING.** The tree
+  walker refuses carrier work by name — `A carrier can run only compiled work;
+  compile the program.`, catchable as an ordinary String — and a test cannot ask
+  which processor it is on, `ParamStr (0)` answering the source path under both.
+  So `threads`' three carrier tests branch on `CarriersRunWork ()` and the
+  **refusing** branch asserts `CarrierCanRun` answers 0 and the parcel never
+  ran, rather than asserting nothing. Both branches are red-able, where a skip
+  is a green that cannot fail. ⚠️ **And the count alone cannot tell the two
+  branches apart** — 41 of 41 on both processors either way — so the proof that
+  the machine took the carrier branch is a perturbation: `CarrierWhich` forced
+  to `0` leaves `algc` green and takes `algvm` red on exactly that assertion.
 - ⚠️ **POSIX declarations need a feature-test macro, and macOS needs a second
   one.** Under `-std=c11` glibc and musl hide `nanosleep`, `strdup`,
   `localtime_r`, `gmtime_r`, `clock_gettime` and the `drand48` family, where
@@ -1056,10 +1099,10 @@ here spawns a **fresh program**, never forks.
 | `file` | whole-file: `ReadAll`, `WriteAll`, `AppendAll`, `ReadLines`, `WriteLines`, `Exists`, `IsDirectory`, `FileSize`, `Erase`, `Rename`, `CopyFile`; streaming: the `InFile` reader (`ReadLine`, `AtEnd`, `ReadBytes`) and the `OutFile` writer (`Write`, `WriteLine`, `WriteBytes`, `Flush`) with `AppendFile` inheriting it, each with `Position`, `Seek`, `Size` and an idempotent `Close`, no free-function aliases on any of them; `RecordFile` indexes fixed-width records by number — Turbo Pascal's `file of Record` with the width given rather than computed; directories through the `Directory` iterator and `Entries`, paths through `SplitPath` (answering a `PathParts`) and `FullPath`, which need no C at all; `fileffi.c` is C99 plus POSIX `dirent`, which mingw-w64 also ships — so it still cross-compiles for Windows | 43 | complete |
 | `strings` | `Trim`, `Upper`, `Lower`, `Repeat`, `Split`, `Join`, `Delete`, `Insert`, `Replace` — every one an `extension`, so each may be written `Trim (S)` or `S.Trim ()`; `Join`'s receiver is a List rather than a String; ASCII-only case, `Delete` and `Insert` total over any index, no C at all | 48 | complete |
 | `time` | `Now`, `UtcNow`, `At`, `UtcAt` answering a `DateTime` with `Text`; `UtcOffset`, `IsDaylightSaving`; `timeffi.c` is C89 `localtime_r`. `GetDate`/`GetTime`'s four `var` parameters become one returned object; `SetDate`/`SetTime` are absent, needing root | 9 | complete |
-| `threads` | virtual threads over the 0.7.0 coroutines, with the scheduler here: the `Thread` class (`Execute`, `Start`, `Terminate`/`Terminated`, `WaitFor`, `Finished`, `Synchronize`, `Queue`), `Spawn`, `Sleep`, `RunThreads`, `CriticalSection` (`Enter`, `TryEnter`, `Leave`) and a manual-reset `Gate` (`Signal`, `Reset`, `WaitFor`); one carrier, so nothing blocks and everything that waits gives way; `threadsffi.c` is **one** function, a nap, since a sleep is the only thing on the surface Algol-24 cannot express | 34 | complete |
+| `threads` | virtual threads over the 0.7.0 coroutines, with the scheduler here: the `Thread` class (`Execute`, `Start`, `Terminate`/`Terminated`, `WaitFor`, `Finished`, `Synchronize`, `Queue`), `Spawn`, `Sleep`, `RunThreads`, `CriticalSection` (`Enter`, `TryEnter`, `Leave`) and a manual-reset `Gate` (`Signal`, `Reset`, `WaitFor`); one carrier, so nothing blocks and everything that waits gives way; `threadsffi.c` was **one** function, a nap, and now also carries the OS carrier layer -- `can_run`, `start`, `done`, `join`, `which` over `Handoff` and `alg_carrier_call`, a 32-slot table claimed by compare-exchange, with a private `Parcel` in the unit so that what is parked is a catcher and never a consumer's body | 41 | complete |
 | `dos` | `DiskFree`, `DiskSize` by path rather than drive number and unbounded rather than `LongInt`; `GetEnv`, `HasEnv`, `Environment` answering a List, `EnvName`/`EnvValue`; `Exec` through `posix_spawn` with an argument List and **no shell**; `dosffi.c` is POSIX, not C99 | 14 | complete |
 
-The Tests column is the unit's own `test` blocks, 622 in all — counted with
+The Tests column is the unit's own `test` blocks, 629 in all — counted with
 `grep -c "^test '"`, every one being top-level and single-quoted. `threads`
 added 34 of them on 2026-12-13, the last being the regression test for a
 liveness bug of its own that v0.4.0 shipped — see `NOTES-THREADS.md` §5c.
@@ -1210,7 +1253,7 @@ it wrong.** `reflect` calls the reflection built-ins and nothing else does, so:
 
 | | needs |
 | --- | --- |
-| a consumer of `threads` | **0.7.0** |
+| a consumer of `threads` | **0.7.0**, and **0.8.0** for anything on a carrier |
 | a consumer of `file` or `graph` | **0.6.0** |
 | a consumer of `reflect` | **0.3.1** |
 | any other unit | **0.1.6** |
@@ -1257,7 +1300,7 @@ a line added to their own program's output. Advice, not a floor.
 
 The twelve units other than `reflect` are verified working on **0.2.4**,
 **0.3.0**, **0.3.1**, **0.3.2**, **0.4.1**, **0.6.0**, **0.6.1**, **0.7.0**,
-**0.7.1**, **0.7.2**, **0.7.3**, **0.7.4** and **0.7.7**, which is current — 0.3.0 unified
+**0.7.1**, **0.7.2**, **0.7.3**, **0.7.4**, **0.7.7** and **0.8.0**, which is current — 0.3.0 unified
 Char and String equality and broke nothing here, because this library had
 worked around the seam at 44 sites rather than being bitten by it a fifth time;
 0.3.1 added reflection; 0.3.2 closed **L-4, L-5 and L-6**, emptying

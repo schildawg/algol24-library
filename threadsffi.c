@@ -125,3 +125,265 @@ int64_t alg_libthreads_nap (int64_t millis)
 
     return millis;
 }
+
+/* --------------------------------------------------- carriers, level 3 --- */
+
+/* Starting an OS carrier, giving it one piece of handed-off work, and asking
+ * whether it has finished.
+ *
+ * Three primitives rather than one, and the shape is the unit's model rather
+ * than the host's: `Start` hands the work over and answers at once, `Done` is a
+ * poll that never waits, and `Join` is the one call that blocks. A scheduler
+ * here gives way instead of blocking, so a carrier it cannot poll would stop
+ * every thread the moment it waited on one -- the same fault `graph.Delay`
+ * already has against this unit.
+ *
+ * Work reaches a carrier as an opaque Integer from `Handoff`, which parks a
+ * callable in a table the collector treats as a root. Nothing about a Value
+ * crosses this boundary; an Integer does.
+ *
+ * `alg_carrier_call` is resolved by probe, like the blocking primitive above
+ * and for a weaker version of the same reason: an undefined symbol would stop
+ * this shim loading for every consumer of `threads`, including the ones using
+ * nothing but `Sleep`.
+ *
+ * The slot answered by `alg_carrier_enter` is recorded so that a test can
+ * assert the work ran somewhere other than the main execution. A green that
+ * only shows the right answer cannot tell a real second carrier from the work
+ * having quietly run on the caller.
+ */
+
+#ifndef _WIN32
+#include <pthread.h>
+#endif
+
+#include <stdatomic.h>
+
+#define ALG_CARRIERS_MAX 32
+
+struct alg_carrier_slot
+{
+#ifdef _WIN32
+    HANDLE           thread;
+#else
+    pthread_t        thread;
+#endif
+    atomic_int       state;      /* 0 free, 1 running, 2 finished, 3 joined */
+    atomic_int       status;     /* what alg_carrier_call answered, or -99 */
+    atomic_long      which;      /* the carrier slot the runtime gave it */
+    int32_t          handle;
+};
+
+static struct alg_carrier_slot alg_carriers[ALG_CARRIERS_MAX];
+
+static int32_t (*alg_call_fn)     (int32_t) = NULL;
+static int32_t (*alg_runnable_fn) (int32_t) = NULL;
+static int64_t (*alg_enter_fn)    (void)    = NULL;
+static void    (*alg_leave_fn)    (int64_t) = NULL;
+
+/* Looks one runtime name up, by the same route `alg_blocking` uses. */
+static void *alg_runtime_symbol (const char *name)
+{
+#ifdef _WIN32
+    return (void *) GetProcAddress (GetModuleHandleA (NULL), name);
+#else
+    return dlsym (RTLD_DEFAULT, name);
+#endif
+}
+
+/* Resolves the four carrier names, answering whether all of them are there.
+ *
+ * All four or none: a build carrying some of them is a release this code has
+ * no account of, and guessing which half is present is how a hang gets shipped.
+ */
+static int alg_carrier_resolve (void)
+{
+    if (alg_call_fn == NULL)
+    {
+        *(void **) (&alg_call_fn)     = alg_runtime_symbol ("alg_carrier_call");
+        *(void **) (&alg_runnable_fn) = alg_runtime_symbol ("alg_carrier_runnable");
+        *(void **) (&alg_enter_fn)    = alg_runtime_symbol ("alg_carrier_enter");
+        *(void **) (&alg_leave_fn)    = alg_runtime_symbol ("alg_carrier_leave");
+    }
+
+    return alg_call_fn     != NULL && alg_runnable_fn != NULL
+        && alg_enter_fn    != NULL && alg_leave_fn    != NULL;
+}
+
+/* What a carrier thread does: register, run the one piece of work, deregister.
+ *
+ * The work is parked as a CATCHER rather than as a consumer's body, which is
+ * the unit's doing and not this file's. It matters here because a raise out of
+ * handed-off work does not come back as a status: it unwinds through this
+ * frame, taking the deregistration with it and leaving the carrier on the
+ * roster for a collection that then waits on it forever. Measured. So the
+ * status below is only ever `0`, and the guest is what keeps it that way.
+ */
+static void alg_carrier_body (struct alg_carrier_slot *slot)
+{
+    int64_t which = alg_enter_fn ();
+
+    atomic_store (&slot->which, (long) which);
+    atomic_store (&slot->status, (int) alg_call_fn (slot->handle));
+
+    alg_leave_fn (which);
+
+    atomic_store (&slot->state, 2);
+}
+
+#ifdef _WIN32
+static DWORD WINAPI alg_carrier_trampoline (LPVOID arg)
+{
+    alg_carrier_body ((struct alg_carrier_slot *) arg);
+    return 0;
+}
+#else
+static void *alg_carrier_trampoline (void *arg)
+{
+    alg_carrier_body ((struct alg_carrier_slot *) arg);
+    return NULL;
+}
+#endif
+
+/* Whether a carrier on this processor could run the work at this handle.
+ *
+ * Answers 1 for yes, 0 for no and -1 where the runtime has no such primitive.
+ * The question is asked BEFORE the work is handed over, because the answer
+ * after it has been is the same `0` whether the processor declined or the work
+ * simply ran: the tree walker refuses carrier work by name, and a handle is
+ * spent once it has been called.
+ */
+int64_t alg_libthreads_carrier_can_run (int64_t handle)
+{
+    if (!alg_carrier_resolve ())
+    {
+        return -1;
+    }
+
+    return alg_runnable_fn ((int32_t) handle) != 0 ? 1 : 0;
+}
+
+/* Hands the work at Handle to a new OS carrier and answers a slot, or
+ * a negative reason: -1 no carrier primitives, -2 every slot taken, -3 the host
+ * refused a thread.
+ *
+ * Answers as soon as the thread exists. Nothing is known about the work at that
+ * point, which is the whole intent.
+ */
+int64_t alg_libthreads_carrier_start (int64_t handle)
+{
+    int i;
+
+    if (!alg_carrier_resolve ())
+    {
+        return -1;
+    }
+
+    for (i = 0; i < ALG_CARRIERS_MAX; i += 1)
+    {
+        int expected = 0;
+
+        if (atomic_compare_exchange_strong (&alg_carriers[i].state, &expected, 1))
+        {
+            break;
+        }
+    }
+
+    if (i == ALG_CARRIERS_MAX)
+    {
+        return -2;
+    }
+
+    alg_carriers[i].handle = (int32_t) handle;
+    atomic_store (&alg_carriers[i].status, -99);
+    atomic_store (&alg_carriers[i].which, -1);
+
+#ifdef _WIN32
+    alg_carriers[i].thread = CreateThread (NULL, 0, alg_carrier_trampoline,
+                                           &alg_carriers[i], 0, NULL);
+    if (alg_carriers[i].thread == NULL)
+    {
+        atomic_store (&alg_carriers[i].state, 0);
+        return -3;
+    }
+#else
+    if (pthread_create (&alg_carriers[i].thread, NULL,
+                        alg_carrier_trampoline, &alg_carriers[i]) != 0)
+    {
+        atomic_store (&alg_carriers[i].state, 0);
+        return -3;
+    }
+#endif
+
+    return (int64_t) i;
+}
+
+/* Whether the carrier at Slot has finished its work. Never waits.
+ *
+ * 1 finished, 0 still running, -1 for a slot that names no carrier. This is
+ * what lets a waiting verb here give way rather than block, which is the whole
+ * of the unit's model.
+ */
+int64_t alg_libthreads_carrier_done (int64_t slot)
+{
+    if (slot < 0 || slot >= ALG_CARRIERS_MAX)
+    {
+        return -1;
+    }
+
+    return atomic_load (&alg_carriers[slot].state) >= 2 ? 1 : 0;
+}
+
+/* Waits for the carrier at Slot, releases it and answers what the work
+ * answered: 0 for returned, or -1 for a slot that names no carrier.
+ *
+ * This is the one call here that blocks, so it declares the span. A collection
+ * started from another carrier would otherwise wait on this thread for as long
+ * as the work takes, which for a background task is unbounded.
+ */
+int64_t alg_libthreads_carrier_join (int64_t slot)
+{
+    int64_t status;
+
+    if (slot < 0 || slot >= ALG_CARRIERS_MAX)
+    {
+        return -1;
+    }
+
+    if (atomic_load (&alg_carriers[slot].state) == 0)
+    {
+        return -1;
+    }
+
+    alg_blocking (1);
+#ifdef _WIN32
+    WaitForSingleObject (alg_carriers[slot].thread, INFINITE);
+    CloseHandle (alg_carriers[slot].thread);
+#else
+    pthread_join (alg_carriers[slot].thread, NULL);
+#endif
+    alg_blocking (0);
+
+    status = (int64_t) atomic_load (&alg_carriers[slot].status);
+    atomic_store (&alg_carriers[slot].state, 0);
+
+    return status;
+}
+
+/* Which carrier of the runtime's the work at Slot ran on, or -1 if it has not
+ * started yet.
+ *
+ * The main execution is carrier 0, so a figure above it is this library's
+ * evidence that the work really left the calling thread. Without it a correct
+ * answer cannot be told from the work having quietly run on the caller, which
+ * is a green that cannot fail.
+ */
+int64_t alg_libthreads_carrier_which (int64_t slot)
+{
+    if (slot < 0 || slot >= ALG_CARRIERS_MAX)
+    {
+        return -1;
+    }
+
+    return (int64_t) atomic_load (&alg_carriers[slot].which);
+}

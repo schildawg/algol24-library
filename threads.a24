@@ -69,6 +69,186 @@ begin
     Exit Active <> nil;
 end
 
+// ------------------------------------------------------ the OS carrier
+
+/// Whether a carrier on this processor can run the work at Handle.
+///
+/// Answers 1 for yes, 0 for no and -1 where the runtime has no carriers at
+/// all. The question is asked before the work is handed over rather than
+/// after, because the answer afterwards is the same 0 whether the processor
+/// declined or the work simply ran: a handle is spent once it has been called.
+///
+/// # Examples
+/// `Whether A Carrier Can Run Work Is Settled By Running Some`
+///
+/// # Since
+/// 0.8.0
+private function CarrierCanRun (Handle : Integer) : Integer;
+    external 'alg_libthreads_carrier_can_run' in 'libthreadsffi.so';
+
+/// Hands the work at Handle to a new OS carrier and answers a slot.
+///
+/// Answers as soon as the thread exists, and knows nothing about the work at
+/// that point, which is the intent. A negative answer is a reason: -1 no
+/// carrier primitives, -2 every slot taken, -3 the host refused a thread.
+///
+/// # Examples
+/// `Work Handed To A Carrier Runs Somewhere Other Than The Main Execution`
+///
+/// # Since
+/// 0.8.0
+private function CarrierStart (Handle : Integer) : Integer;
+    external 'alg_libthreads_carrier_start' in 'libthreadsffi.so';
+
+/// Whether the carrier at Slot has finished, without ever waiting.
+///
+/// 1 finished, 0 still running, -1 for a slot that names no carrier. A poll
+/// rather than a wait, so a verb here can give way while a carrier works,
+/// which is the whole of this unit's model.
+///
+/// # Examples
+/// `A Carrier Is Polled Rather Than Waited On`
+///
+/// # Since
+/// 0.8.0
+private function CarrierDone (Slot : Integer) : Integer;
+    external 'alg_libthreads_carrier_done' in 'libthreadsffi.so';
+
+/// Waits for the carrier at Slot, releases it and answers the work's status.
+///
+/// The one call in this unit that blocks the calling execution outright, which
+/// is why it declares the span to the carrier roster. Answers -1 for a slot
+/// that names no carrier.
+///
+/// # Examples
+/// `Joining A Carrier Releases Its Slot For The Next One`
+///
+/// # Since
+/// 0.8.0
+private function CarrierJoin (Slot : Integer) : Integer;
+    external 'alg_libthreads_carrier_join' in 'libthreadsffi.so';
+
+/// Which of the runtime's carriers the work at Slot ran on, or -1 before it
+/// starts.
+///
+/// The main execution is carrier 0, so a figure above it is the evidence that
+/// the work really left the calling thread. A correct answer on its own cannot
+/// be told from the work having quietly run on the caller.
+///
+/// # Examples
+/// `Work Handed To A Carrier Runs Somewhere Other Than The Main Execution`
+///
+/// # Since
+/// 0.8.0
+private function CarrierWhich (Slot : Integer) : Integer;
+    external 'alg_libthreads_carrier_which' in 'libthreadsffi.so';
+
+/// A piece of work wrapped so that nothing it raises reaches the boundary.
+///
+/// What is handed to a carrier is a `Parcel.Run` and never a consumer's body,
+/// and that is a correctness requirement rather than tidiness. A raise out of
+/// handed-off work does not come back as a status: it unwinds through the C
+/// frame that called it, taking the carrier's deregistration with it and
+/// leaving the carrier on the roster for a collection that then waits on it
+/// forever. Catching in the guest is what keeps the status honest and the
+/// roster correct, so the rule is to park a catcher rather than a body.
+///
+/// # Safety
+/// `Failure` holds what escaped and `Raised` says whether anything did.
+/// Reading `Failure` alone would be wrong, a raise carrying any value and
+/// `nil`, `False` and the Integer 0 all being falsey.
+///
+/// # Since
+/// 0.8.0
+private class Parcel;
+var
+    /// The callable handed over.
+    Body : Any;
+
+    /// What escaped the body, and `nil` where nothing did.
+    Failure : Any;
+
+    /// Whether anything escaped the body.
+    Raised : Boolean;
+
+    /// Whether the body has run, however it ended.
+    Ran : Boolean;
+
+begin
+    constructor Init (Body : Any);
+    begin
+        this.Body := Body;
+        this.Failure := nil;
+        this.Raised := False;
+        this.Ran := False;
+    end
+
+    /// Runs the body, keeping whatever it raises rather than letting it out.
+    procedure Run ();
+    begin
+        try
+            this.Body ();
+        except
+            on Thrown do
+            begin
+                this.Failure := Thrown;
+                this.Raised := True;
+            end
+        end
+
+        this.Ran := True;
+    end
+end
+
+/// A body that does nothing, for the one piece of work the verdict costs.
+private procedure DoNothing ();
+begin
+end
+
+/// Whether this processor runs carrier work, once it has been asked.
+private var Verdict : Any := nil;
+
+/// Whether this processor can run work on an OS carrier at all.
+///
+/// The tree walker refuses by name, keeping one environment per interpreter;
+/// the bytecode machine and a compiled program both run it. Settled by running
+/// a body that does nothing on a real carrier rather than by asking whether one
+/// could, so the answer is a measurement.
+///
+/// The verdict is kept once taken. A handle parked where nothing can ever run
+/// it cannot be given back, the runtime having no discard, so asking twice on a
+/// processor that refuses would leave two parked entries rather than one. Where
+/// the answer is yes nothing is left behind at all, the probe's own handle being
+/// spent by the carrier that ran it.
+///
+/// # Examples
+/// `Whether A Carrier Can Run Work Is Settled By Running Some`
+///
+/// # Since
+/// 0.8.0
+private function CarriersRunWork () : Boolean;
+begin
+    if Verdict <> nil then Exit Verdict;
+
+    Verdict := False;
+
+    var Idle := Parcel (DoNothing);
+    var Work := Handoff (Idle.Run);
+
+    if CarrierCanRun (Work) = 1 then
+    begin
+        var Slot := CarrierStart (Work);
+
+        if Slot >= 0 then
+        begin
+            CarrierJoin (Slot);
+            Verdict := Idle.Ran;
+        end
+    end
+
+    Exit Verdict;
+end
+
 /// Runs the bodies `Queue` has left for the main carrier.
 ///
 /// The batch is taken and the queue emptied BEFORE any of it runs, so a body
@@ -1923,4 +2103,188 @@ begin
     RunThreads (clock ());
 
     AssertEqual (2, N);
+end
+
+/// What a carrier test mutates, so main can read it back afterwards.
+private var CarrierWitness : Integer := 0;
+
+/// What a carrier test leaves as text, the harder half of the same question.
+private var CarrierText : String := '';
+
+/// A body for a carrier to run: assigns a number and builds a String.
+private procedure CarrierBody ();
+begin
+    CarrierWitness := 41 + 1;
+    CarrierText := 'from ' + 'the carrier';
+end
+
+/// A body that takes long enough that a poll made straight after it starts
+/// cannot honestly answer finished.
+private procedure SlowBody ();
+begin
+    Nap (200);
+    CarrierWitness := 7;
+end
+
+/// A body that raises, for the catcher.
+private procedure RaisingBody ();
+begin
+    raise 'out of the work';
+end
+
+test 'A Raise Inside Handed-Off Work Is Kept By The Parcel Rather Than Crossing The Boundary';
+begin
+    var P := Parcel (RaisingBody);
+
+    AssertEqual (False, P.Ran);
+    AssertEqual (False, P.Raised);
+
+    P.Run ();
+
+    AssertEqual (True, P.Ran);
+    AssertEqual (True, P.Raised);
+    AssertEqual ('out of the work', P.Failure);
+end
+
+test 'A Parcel Over A Body That Returns Reports No Failure';
+begin
+    CarrierWitness := 0;
+
+    var P := Parcel (CarrierBody);
+    P.Run ();
+
+    AssertEqual (True, P.Ran);
+    AssertEqual (False, P.Raised);
+    AssertEqual (nil, P.Failure);
+    AssertEqual (42, CarrierWitness);
+end
+
+test 'A Slot That Names No Carrier Is Refused Rather Than Answered';
+begin
+    AssertEqual (-1, CarrierDone (-1));
+    AssertEqual (-1, CarrierDone (32));
+    AssertEqual (-1, CarrierJoin (-1));
+    AssertEqual (-1, CarrierJoin (32));
+    AssertEqual (-1, CarrierWhich (-1));
+    AssertEqual (-1, CarrierWhich (32));
+
+    // A slot in range that holds no carrier is refused the same way, which is
+    // the case a bounds check alone would let through.
+    AssertEqual (-1, CarrierJoin (31));
+    AssertEqual (0, CarrierDone (31));
+end
+
+test 'Whether A Carrier Can Run Work Is Settled By Running Some';
+begin
+    // The verdict is a measurement rather than a claim: a body that does
+    // nothing is run on a real carrier, and the answer is whether it ran.
+    var Can := CarriersRunWork ();
+
+    // Asked again it is the same answer and costs nothing, which is what keeps
+    // a processor that refuses from accumulating one parked handle per ask.
+    AssertEqual (Can, CarriersRunWork ());
+
+    // And the predicate agrees with it on a handle nothing has run.
+    var Idle := Parcel (DoNothing);
+    var Asked := CarrierCanRun (Handoff (Idle.Run));
+
+    if Can then AssertEqual (1, Asked); else AssertEqual (0, Asked);
+end
+
+test 'Work Handed To A Carrier Runs Somewhere Other Than The Main Execution';
+begin
+    CarrierWitness := 0;
+    CarrierText := '';
+
+    var P := Parcel (CarrierBody);
+    var Work := Handoff (P.Run);
+
+    if not CarriersRunWork () then
+    begin
+        // The tree walker refuses carrier work by name, so what is asserted
+        // here is the refusal itself rather than nothing. Both branches of this
+        // test can be seen red.
+        AssertEqual (0, CarrierCanRun (Work));
+        AssertEqual (False, P.Ran);
+        Exit;
+    end
+
+    var Slot := CarrierStart (Work);
+    AssertTrue (Slot >= 0);
+    AssertEqual (0, CarrierJoin (Slot));
+
+    AssertEqual (True, P.Ran);
+    AssertEqual (False, P.Raised);
+    AssertEqual (42, CarrierWitness);
+    AssertEqual ('from the carrier', CarrierText);
+
+    // The main execution is carrier 0, so this is what separates work that
+    // really left the calling thread from work that quietly ran on it.
+    AssertTrue (CarrierWhich (Slot) > 0);
+end
+
+test 'A Carrier Is Polled Rather Than Waited On';
+begin
+    CarrierWitness := 0;
+
+    var P := Parcel (SlowBody);
+    var Work := Handoff (P.Run);
+
+    if not CarriersRunWork () then
+    begin
+        AssertEqual (0, CarrierCanRun (Work));
+        Exit;
+    end
+
+    var Slot := CarrierStart (Work);
+    AssertTrue (Slot >= 0);
+
+    // The body naps 200 ms, so a poll made in the microseconds after the thread
+    // exists cannot honestly answer finished. This is a wall-clock claim, and
+    // it is the safe direction of one: it gets more true as the machine gets
+    // slower, where the budget that caught Fault 4 got less true.
+    AssertEqual (0, CarrierDone (Slot));
+
+    // No upper bound is asserted. The count is a hang detector rather than a
+    // claim about how long the work takes.
+    var Polls := 0;
+    while CarrierDone (Slot) = 0 and Polls < 400 do
+    begin
+        Nap (10);
+        Polls := Polls + 1;
+    end
+
+    AssertEqual (1, CarrierDone (Slot));
+    AssertEqual (0, CarrierJoin (Slot));
+    AssertEqual (7, CarrierWitness);
+    AssertEqual (True, P.Ran);
+end
+
+test 'Joining A Carrier Releases Its Slot For The Next One';
+begin
+    var First := Parcel (DoNothing);
+    var Work := Handoff (First.Run);
+
+    if not CarriersRunWork () then
+    begin
+        AssertEqual (0, CarrierCanRun (Work));
+        Exit;
+    end
+
+    var A := CarrierStart (Work);
+    AssertTrue (A >= 0);
+    AssertEqual (0, CarrierJoin (A));
+
+    // A joined slot is free, so the next carrier takes the lowest one again
+    // rather than walking the table. A slot leaked per carrier would exhaust
+    // thirty-two of them and then answer -2, which is what this pins.
+    var Second := Parcel (DoNothing);
+    var B := CarrierStart (Handoff (Second.Run));
+
+    AssertEqual (A, B);
+    AssertEqual (0, CarrierJoin (B));
+    AssertEqual (True, Second.Ran);
+
+    // And a slot already joined is no longer a carrier.
+    AssertEqual (-1, CarrierJoin (B));
 end
