@@ -63,6 +63,41 @@ def examples(text):
             yield body, next_body, before.strip() == POSIX_ONLY
 
 
+# How long one example may take. The slowest honest example here is well
+# under a second; this is a hang detector, not a performance claim.
+EXAMPLE_SECONDS = int(os.environ.get('ALG_EXAMPLE_SECONDS', '60'))
+
+
+def run_from(work):
+    """Copies the real processor into `work` and answers the path to run.
+
+    `ALGOL24_PROCESSOR` picks another one, the same variable test.sh reads, so
+    `ALGOL24_PROCESSOR=algvm ./test.sh` checks the examples on the machine as
+    well -- which it did not do before, this script having always run `algc`.
+    """
+    name = os.environ.get('ALGOL24_PROCESSOR', 'algc')
+    found = shutil.which(name)
+
+    if found is None:
+        return name
+
+    target = found
+    try:
+        with open(found, 'r', encoding='utf-8', errors='replace') as f:
+            head = f.read(4096)
+        match = re.search(r'exec\s+"([^"]+)"', head)
+        if match:
+            target = match.group(1)
+    except (OSError, UnicodeDecodeError):
+        pass
+
+    copied = os.path.join(work, os.path.basename(target))
+    shutil.copy(target, copied)
+    os.chmod(copied, 0o755)
+
+    return copied
+
+
 def main():
     text = open(REFERENCE, encoding='utf-8').read()
     expected_count = text.count('```console\n')
@@ -79,6 +114,16 @@ def main():
             if name.endswith(('.a24', '.hex', '.wav')) or '.dylib' in name or name.endswith('.so'):
                 shutil.copy(os.path.join(ROOT, name), work)
 
+        # The processor runs FROM the work directory, for the reason test.sh
+        # copies it beside the shims: [FUN-017] searches a bare library name
+        # beside the running binary first, so a processor on the PATH resolves
+        # the INSTALLED shim and never reaches the one build.sh just wrote --
+        # which is DEFECTS.md H-5, and this script had it too. The shims above
+        # were copied in and could not be reached. What is on the PATH is a
+        # Homebrew shell wrapper, so its exec target is what has to be copied;
+        # a symlink does not work, being resolved back to the install.
+        processor = run_from(work)
+
         failed = 0
         skipped = 0
         for i, (program, expected, posix_only) in enumerate(pairs):
@@ -93,13 +138,26 @@ def main():
             # An example using the built-in assertions only runs under --test:
             # Fail and AssertEqual are undefined in an ordinary program.
             in_test_mode = re.search(r"^test '", program, re.M) is not None
-            argv = ['algc', '--test', path] if in_test_mode else ['algc', path]
+            argv = ([processor, '--test', path] if in_test_mode
+                    else [processor, path])
 
             # graph examples open windows; the dummy driver opens them nowhere.
             env = dict(os.environ, SDL_VIDEODRIVER='dummy', ALG_SOUND='dummy')
-            result = subprocess.run(argv, capture_output=True, text=True,
-                                    encoding='utf-8', errors='replace',
-                                    cwd=work, env=env)
+            # A per-example limit, because one example that loops takes the
+            # whole check with it: a shim rebuilt wrong on purpose made an
+            # example spin and this script waited thirty-six minutes without
+            # saying anything. A timeout is a FAILURE here rather than a skip --
+            # an example that cannot finish does not print what it claims.
+            try:
+                result = subprocess.run(argv, capture_output=True, text=True,
+                                        encoding='utf-8', errors='replace',
+                                        cwd=work, env=env, timeout=EXAMPLE_SECONDS)
+            except subprocess.TimeoutExpired:
+                print(f'--- example {i} did not finish within '
+                      f'{EXAMPLE_SECONDS}s ---', file=sys.stderr)
+                print(program, file=sys.stderr)
+                failed += 1
+                continue
 
             got = result.stdout
             if in_test_mode:

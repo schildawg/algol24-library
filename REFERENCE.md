@@ -27,6 +27,7 @@ Each example assumes the unit is reachable — run from the directory holding th
 | [`Bar3D`](#bar3d) | procedure, alias | `graph` |
 | [`Black` … `White`](#colors) | constants | `graph` and `crt` |
 | [`Blink`](#blink) | constant | `graph` and `crt` |
+| [`CarriersAvailable`](#carriersavailable) | function | `threads` |
 | [`CellWidth` `CellHeight`](#cellwidth) | functions | `graph` |
 | [`Circle`](#circle) | procedure, alias | `graph` |
 | [`Clear`](#clear) | method | `graph` and `crt` |
@@ -102,6 +103,7 @@ Each example assumes the unit is reachable — run from the directory holding th
 | [`IsInfinite`](#isinfinite) | function | `math` |
 | [`IsNaN`](#isnan) | function | `math` |
 | [`IsTerminal`](#isterminal) | function | `crt` |
+| [`Job`](#job) | class | `threads` |
 | [`Join`](#join) | extension function | `strings` |
 | [`KeyPressed`](#keypressed) | function | `graph` and `crt` |
 | [`KeyUp` … `KeyClose`](#keys) | constants | `graph` and `crt` |
@@ -124,6 +126,7 @@ Each example assumes the unit is reachable — run from the directory holding th
 | [`NormVideo`](#normvideo) | procedure | `graph` and `crt` |
 | [`Now` `UtcNow`](#now) | functions | `time` |
 | [`Odd`](#odd) | function | `math` |
+| [`Offload`](#offload) | extension function | `threads` |
 | [`OutFile`](#outfile) | class | `file` |
 | [`OutText`](#outtext) | procedure | `graph` |
 | [`OutTextXY`](#outtextxy) | procedure | `graph` |
@@ -932,6 +935,61 @@ CloseGraph ();
 ```
 
 ---
+
+## CarriersAvailable
+
+**Function** (`threads`)
+
+Whether work given to `Offload` runs on an OS carrier here.
+
+**Declaration**
+
+```algol24
+function CarriersAvailable () : Boolean;
+```
+
+**Remarks**
+
+False does not mean `Offload` refuses: it means `Offload` runs the body on the
+calling execution instead, so a program is correct either way. Ask this only
+where the answer would change what the program does, such as slicing the work
+differently or telling the user.
+
+The tree walker answers False by decision, keeping one environment per
+interpreter. The bytecode machine and a compiled program built with
+`-DALG_CARRIERS` answer True.
+
+The answer is settled once, by running a body that does nothing on a real
+carrier rather than by asking whether one could.
+
+**See also** `Offload`, `Job`, `Spawn`
+
+**Example**
+
+```algol24
+uses threads;
+
+procedure Work ();
+begin
+end
+
+begin
+    // The answer differs by processor, so what this shows is the part that does
+    // not: the body runs either way, and the answer is stable within a run.
+    var Available := CarriersAvailable ();
+
+    var J := Offload (Work);
+    J.WaitFor (4000);
+
+    WriteLn ('the body ran: ', J.Finished ());
+    WriteLn ('the answer is settled once: ', Available = CarriersAvailable ());
+end
+```
+
+```console
+the body ran: true
+the answer is settled once: true
+```
 
 ## CellWidth
 
@@ -5272,6 +5330,60 @@ ReadKey gave: true
 
 ---
 
+## Job
+
+**Class** (`threads`)
+
+Work handed to a carrier, and the handle its caller keeps.
+
+**Declaration**
+
+```algol24
+class Job;
+    function Finished () : Boolean;
+    function WaitFor (Millis : Integer) : Boolean;
+    function Failure () : Any;
+end
+```
+
+**Remarks**
+
+Answered by `Offload` and not constructed directly.
+
+`Finished` never waits. `WaitFor` waits up to `Millis` and answers whether the
+work ended in time, giving way rather than blocking when it is called from one
+of this unit's threads. `Failure` holds whatever escaped the body rather than
+re-raising it, a carrier having no caller to raise into.
+
+`Failure` is only meaningful once `Finished` answers True. Before then it is
+`nil`, which is also what it answers for work that ended without raising, so
+the two are told apart by asking `Finished` first.
+
+**See also** `Offload`, `CarriersAvailable`, `Thread`
+
+**Example**
+
+```algol24
+uses threads;
+
+procedure Fails ();
+begin
+    raise 'the work went wrong';
+end
+
+begin
+    var J := Offload (Fails);
+
+    WriteLn ('ended: ', J.WaitFor (4000));
+    WriteLn ('failure: ', J.Failure ());
+end
+```
+
+```console
+ended: true
+failure: the work went wrong
+```
+
 ## Join
 
 *extension function* — unit `strings`
@@ -6204,6 +6316,65 @@ for var N := 1; N <= 5; N := N + 1 do
 ```
 
 ---
+
+## Offload
+
+**Extension function** (`threads`)
+
+Runs a body on an OS carrier, answering a `Job` at once.
+
+**Declaration**
+
+```algol24
+extension function Offload (Body : Any) : Job;
+```
+
+**Remarks**
+
+Also written `Body.Offload ()`, being an extension, so it chains:
+`Mesh.Offload ().WaitFor (500)`.
+
+The body runs on another core where this processor has carriers and on the
+calling execution where it has none, so a program is correct on all three
+processors and asks `CarriersAvailable` only where that difference matters.
+
+Carriers are for computation. A body that calls `graph`, `crt`, `sound` or
+`random` must not be offloaded: those four keep state that cannot leave one
+carrier, and nothing here can check it.
+
+Nothing the body raises escapes. It is kept in the Job's `Failure`.
+
+**See also** `Job`, `CarriersAvailable`, `Spawn`, `Thread`
+
+**Example**
+
+```algol24
+uses threads;
+
+var Total := 0;
+
+procedure Sum ();
+begin
+    for var I := 1; I <= 100; I := I + 1 do
+    begin
+        Total := Total + I;
+    end
+end
+
+begin
+    var J := Offload (Sum);
+
+    WriteLn ('ended: ', J.WaitFor (4000));
+    WriteLn ('total: ', Total);
+    WriteLn ('failed: ', J.Failure () <> nil);
+end
+```
+
+```console
+ended: true
+total: 5050
+failed: false
+```
 
 ## OutFile
 

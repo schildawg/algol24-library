@@ -357,6 +357,15 @@ var
     /// Whether the body has run, however it ended.
     Ran : Boolean;
 
+    /// A cell to set once everything else is written, or -1 for none.
+    ///
+    /// `Ran` and `Failure` are ordinary fields, so a carrier writing them and
+    /// another execution reading them have nothing ordering the two -- this
+    /// library measured twelve additions to a guest global landing as eleven.
+    /// The cell is written last and read first, which is what makes the fields
+    /// trustworthy once it is seen.
+    Signal : Integer;
+
 begin
     constructor Init (Body : Any);
     begin
@@ -364,6 +373,7 @@ begin
         this.Failure := nil;
         this.Raised := False;
         this.Ran := False;
+        this.Signal := 0 - 1;
     end
 
     /// Runs the body, keeping whatever it raises rather than letting it out.
@@ -380,6 +390,9 @@ begin
         end
 
         this.Ran := True;
+
+        // Last, and after everything the reader will trust.
+        if this.Signal >= 0 then CellSwap (this.Signal, 1);
     end
 end
 
@@ -832,6 +845,202 @@ begin
     begin
         this.Body ();
     end
+end
+
+/// How many carriers this machine could usefully run, clamped to the pool's
+/// table and never below one.
+///
+/// # Since
+/// 0.8.0
+private function CpuCount () : Integer;
+    external 'alg_libthreads_cpu_count' in 'libthreadsffi.so';
+
+/// The carriers `Offload` runs work on, or -1 before any has been asked for.
+private var ThePool : Integer := 0 - 1;
+
+/// Stops the carriers `Offload` shares and forgets them, answering how many
+/// were stopped.
+///
+/// `Offload` starts one pool for the whole program and leaves it running, which
+/// is what a pool is for: the carriers outlive any one job. So anything wanting
+/// the carriers to itself has to take them first and give them back after, and
+/// the tests that drive the pool directly are the only things that do. Nothing
+/// a consumer can reach needs this.
+private function ReleasePool () : Integer;
+begin
+    var Stopped := PoolStop ();
+
+    ThePool := 0 - 1;
+
+    Exit Stopped;
+end
+
+// --------------------------------------------------------- the OS carriers
+
+/// Whether work given to `Offload` runs on an OS carrier here.
+///
+/// False means `Offload` still runs the body, on the calling execution, so a
+/// program needs this only where it would do something different -- slice the
+/// work smaller, or say so. The tree walker answers False by decision, keeping
+/// one environment per interpreter; the bytecode machine and a compiled program
+/// answer True.
+///
+/// The answer is settled once, by running a body that does nothing on a real
+/// carrier rather than by asking whether one could, so it is a measurement.
+///
+/// # Examples
+/// `Offload Runs The Body Whether Or Not A Carrier Takes It`
+///
+/// # Since
+/// 0.8.0
+function CarriersAvailable () : Boolean;
+begin
+    Exit CarriersRunWork ();
+end
+
+/// Work handed to a carrier, and the handle a caller keeps.
+///
+/// Answered by `Offload` and not constructed directly. `Finished` never waits,
+/// `WaitFor` waits with a bound, and `Failure` holds whatever escaped the body
+/// rather than re-raising it -- a carrier has no caller to raise into, so the
+/// value is kept where the caller can ask for it.
+///
+/// # Safety
+/// `Failure` is only meaningful once `Finished` answers True. Read before then
+/// it is `nil`, which is also what it answers for work that finished without
+/// raising, so the two are told apart by asking `Finished` first.
+///
+/// # Since
+/// 0.8.0
+class Job;
+var
+    /// The catcher holding the body, so nothing it raises crosses a boundary.
+    Work : Any;
+
+    /// The cell the catcher sets last, or -1 once it has been given back.
+    Signal : Integer;
+
+    /// Whether the end has already been seen, so the cell is given back once.
+    Seen : Boolean;
+
+begin
+    constructor Init (Work : Any, Signal : Integer);
+    begin
+        this.Work := Work;
+        this.Signal := Signal;
+        this.Seen := False;
+    end
+
+    /// Whether the work has ended, however it ended. Never waits.
+    ///
+    /// The cell is given back the first time the end is seen, so a program
+    /// offloading steadily holds one cell per job still running rather than one
+    /// per job ever made. A job whose end is never asked about keeps its cell,
+    /// of which there are 256.
+    ///
+    /// # Examples
+    /// `Offload Runs The Body Whether Or Not A Carrier Takes It`
+    function Finished () : Boolean;
+    begin
+        if this.Seen then Exit True;
+
+        if CellRead (this.Signal) <> 1 then Exit False;
+
+        this.Seen := True;
+        CellFree (this.Signal);
+        this.Signal := 0 - 1;
+
+        Exit True;
+    end
+
+    /// Waits up to Millis for the work to end, answering whether it did.
+    ///
+    /// Gives way rather than blocking where it is called from one of this
+    /// unit's threads, so waiting on a carrier does not stop the scheduler.
+    /// A Millis of zero or less asks once and answers.
+    ///
+    /// # Examples
+    /// `WaitFor On A Job Answers Whether The Work Ended In Time`
+    function WaitFor (Millis : Integer) : Boolean;
+    begin
+        if this.Finished () then Exit True;
+        if Millis <= 0 then Exit False;
+
+        var Deadline := clock () + Millis / 1000.0;
+
+        while clock () < Deadline do
+        begin
+            if this.Finished () then Exit True;
+
+            if OnThread () then Yield (); else Nap (1);
+        end
+
+        Exit this.Finished ();
+    end
+
+    /// What escaped the body, and `nil` where nothing did.
+    ///
+    /// # Examples
+    /// `A Job Keeps What Its Body Raised Rather Than Letting It Out`
+    function Failure () : Any;
+    begin
+        Exit this.Work.Failure;
+    end
+end
+
+/// Runs Body on an OS carrier, answering a `Job` at once.
+///
+/// Also written `Body.Offload ()`, being an extension. The body runs on another
+/// core where this processor has carriers and on the calling execution where it
+/// has none, so a program is correct either way and asks `CarriersAvailable`
+/// only when it would do something different.
+///
+/// Carriers are for computation. A body that calls `graph`, `crt`, `sound` or
+/// `random` must not be offloaded: those four keep state that cannot leave one
+/// carrier, and nothing here can check it.
+///
+/// Nothing the body raises escapes: it is kept in the Job's `Failure`.
+///
+/// # Raises
+/// `Offload has no cell left ...` where 256 jobs are outstanding, and
+/// `Offload could not queue the work ...` where the carrier queue is full. Both
+/// are pressure a caller can see rather than a wait it cannot.
+///
+/// # Examples
+/// `Offload Runs The Body Whether Or Not A Carrier Takes It`
+///
+/// # Since
+/// 0.8.0
+extension function Offload (Body : Any) : Job;
+begin
+    var Held := Parcel (Body);
+    var Cell := CellNew (0);
+
+    if Cell < 0 then raise 'Offload has no cell left: 256 jobs are outstanding.';
+
+    Held.Signal := Cell;
+
+    if not CarriersAvailable () then
+    begin
+        Held.Run ();
+        Exit Job (Held, Cell);
+    end
+
+    if ThePool < 0 then ThePool := PoolStart (CpuCount ());
+
+    if ThePool < 0 then
+    begin
+        Held.Run ();
+        Exit Job (Held, Cell);
+    end
+
+    if PoolSubmit (Handoff (Held.Run)) <> 0 then
+    begin
+        CellFree (Cell);
+        raise 'Offload could not queue the work: the carrier queue is full.';
+    end
+
+    Exit Job (Held, Cell);
 end
 
 // ------------------------------------------------------------ the free verbs
@@ -2609,8 +2818,15 @@ begin
         Exit;
     end
 
-    var Started := PoolStart (4);
-    AssertEqual (4, Started);
+    // `Offload` shares one pool for the whole program, so a test wanting the
+    // carriers to itself takes them first.
+    ReleasePool ();
+
+    // Two rather than four, for L-14's reason: a slot is never given back,
+    // so the roster is a budget for the whole process. Two is what the
+    // claim needs -- more than one carrier.
+    var Started := PoolStart (2);
+    AssertEqual (2, Started);
 
     try
         var Parcels := [];
@@ -2667,7 +2883,7 @@ begin
         // slots are what settles it: all four are distinct and none is the main
         // execution's 0.
         var Seen := [];
-        for var N := 0; N <= 3; N := N + 1 do
+        for var N := 0; N <= 1; N := N + 1 do
         begin
             var W := PoolWhich (N);
             AssertTrue (W > 0);
@@ -2690,12 +2906,14 @@ begin
         Exit;
     end
 
+    ReleasePool ();
+
     AssertEqual (2, PoolStart (2));
 
     try
         AssertEqual (-2, PoolStart (2));
     finally
-        PoolStop ();
+        ReleasePool ();
     end
 end
 
@@ -2706,6 +2924,8 @@ begin
         AssertEqual (0, PoolStop ());
         Exit;
     end
+
+    ReleasePool ();
 
     AssertEqual (3, PoolStart (3));
     AssertEqual (3, PoolStop ());
@@ -2728,6 +2948,8 @@ begin
     // One carrier, and bodies that nap 50 ms. Draining the queue therefore
     // takes seconds where filling it takes milliseconds, so the margin is not
     // a claim about this machine's speed.
+    ReleasePool ();
+
     AssertEqual (1, PoolStart (1));
 
     try
@@ -2750,7 +2972,7 @@ begin
         AssertTrue (Accepted >= 256);
         AssertTrue (Accepted <= 257);
     finally
-        PoolStop ();
+        ReleasePool ();
     end
 end
 
@@ -2898,12 +3120,17 @@ begin
             Exit;
         end
 
-        AssertEqual (8, PoolStart (8));
+        ReleasePool ();
+
+        // Three carriers rather than eight: a slot is never given back,
+        // so the roster is a budget for the whole process and this suite
+        // churns pools. `DEFECTS.md` L-14. Three still contend.
+        AssertEqual (3, PoolStart (3));
 
         try
             var Jobs := [];
 
-            for var I := 1; I <= 8; I := I + 1 do
+            for var I := 1; I <= 3; I := I + 1 do
             begin
                 var J := CellAdder (C);
                 Jobs.Add (J);
@@ -2913,25 +3140,25 @@ begin
             end
 
             var Polls := 0;
-            while PoolRan (0) < 8 and Polls < 900 do
+            while PoolRan (0) < 3 and Polls < 900 do
             begin
                 Nap (10);
                 Polls := Polls + 1;
             end
 
-            AssertEqual (8, PoolRan (0));
+            AssertEqual (3, PoolRan (0));
 
             // Eight carriers, a thousand additions each, and not one lost. The
             // same shape written against a guest global loses updates, which is
             // measured and is why this primitive exists.
-            AssertEqual (8000, CellRead (C));
+            AssertEqual (3000, CellRead (C));
 
             for var J in Jobs do
             begin
                 AssertEqual (1000, J.Did);
             end
         finally
-            PoolStop ();
+            ReleasePool ();
         end
     finally
         CellFree (C);
@@ -2967,14 +3194,19 @@ begin
             Exit;
         end
 
-        AssertEqual (8, PoolStart (8));
+        ReleasePool ();
+
+        // Three carriers rather than eight: a slot is never given back,
+        // so the roster is a budget for the whole process and this suite
+        // churns pools. `DEFECTS.md` L-14. Three still contend.
+        AssertEqual (3, PoolStart (3));
 
         try
             var Jobs := [];
 
-            for var I := 1; I <= 8; I := I + 1 do
+            for var I := 1; I <= 3; I := I + 1 do
             begin
-                var J := CellClaimer (C, G, 8);
+                var J := CellClaimer (C, G, 3);
                 Jobs.Add (J);
 
                 var P := Parcel (J.Run);
@@ -2982,13 +3214,13 @@ begin
             end
 
             var Polls := 0;
-            while PoolRan (0) < 8 and Polls < 900 do
+            while PoolRan (0) < 3 and Polls < 900 do
             begin
                 Nap (10);
                 Polls := Polls + 1;
             end
 
-            AssertEqual (8, PoolRan (0));
+            AssertEqual (3, PoolRan (0));
 
             var Winners := 0;
             for var J in Jobs do
@@ -3004,7 +3236,7 @@ begin
             // is what makes the line above a measurement of contention rather
             // than of eight claims made one after another. Distinct tickets are
             // the evidence; a lost one would repeat.
-            AssertEqual (8, CellRead (G));
+            AssertEqual (3, CellRead (G));
 
             var Tickets := [];
             for var J in Jobs do
@@ -3111,14 +3343,19 @@ begin
             Exit;
         end
 
-        AssertEqual (8, PoolStart (8));
+        ReleasePool ();
+
+        // Three carriers rather than eight: a slot is never given back,
+        // so the roster is a budget for the whole process and this suite
+        // churns pools. `DEFECTS.md` L-14. Three still contend.
+        AssertEqual (3, PoolStart (3));
 
         try
             var Jobs := [];
 
-            for var I := 1; I <= 8; I := I + 1 do
+            for var I := 1; I <= 3; I := I + 1 do
             begin
-                var J := LiteralJob (G, 8);
+                var J := LiteralJob (G, 3);
                 Jobs.Add (J);
 
                 var P := Parcel (J.Run);
@@ -3126,13 +3363,13 @@ begin
             end
 
             var Polls := 0;
-            while PoolRan (0) < 8 and Polls < 900 do
+            while PoolRan (0) < 3 and Polls < 900 do
             begin
                 Nap (10);
                 Polls := Polls + 1;
             end
 
-            AssertEqual (8, PoolRan (0));
+            AssertEqual (3, PoolRan (0));
 
             // Nothing raised, and nothing crashed: a torn interning answers a
             // String pointing at nothing rather than a wrong number, so the
@@ -3151,11 +3388,141 @@ begin
 
             // And all eight really did gather before any literal was touched,
             // which is what makes these first encounters simultaneous.
-            AssertEqual (8, CellRead (G));
+            AssertEqual (3, CellRead (G));
         finally
-            PoolStop ();
+            ReleasePool ();
         end
     finally
         CellFree (G);
+    end
+end
+
+/// A body for the offload tests, keeping its answer in its own object.
+private class OffloadWork;
+var
+    /// What the body added up, and 0 until it has run.
+    Total : Integer;
+
+    /// How long to nap before answering, so a wait can be observed.
+    Linger : Integer;
+
+begin
+    constructor Init (Linger : Integer);
+    begin
+        this.Total := 0;
+        this.Linger := Linger;
+    end
+
+    procedure Run ();
+    begin
+        if this.Linger > 0 then Nap (this.Linger);
+
+        var Sum := 0;
+        for var I := 1; I <= 200; I := I + 1 do
+        begin
+            Sum := Sum + I * 3 - 1;
+        end
+
+        this.Total := Sum;
+    end
+
+    procedure Boom ();
+    begin
+        raise 'out of the offloaded body';
+    end
+end
+
+test 'Offload Runs The Body Whether Or Not A Carrier Takes It';
+begin
+    var W := OffloadWork (0);
+    var J := Offload (W.Run);
+
+    AssertEqual (True, J.WaitFor (4000));
+    AssertEqual (True, J.Finished ());
+    AssertEqual (nil, J.Failure ());
+    AssertEqual (60100, W.Total);
+
+    // Nothing here branches on which execution ran the body, and that is the
+    // point rather than a gap: a caller gets the same answers either way. A Job
+    // carries no carrier number because the pool does not record which worker
+    // took which piece, and an invented field is worse than none.
+
+    // Finished is idempotent and gives the cell back only once.
+    AssertEqual (True, J.Finished ());
+end
+
+test 'A Body Offloaded By Method Spelling Is The Same Work';
+begin
+    var W := OffloadWork (0);
+
+    // `extension` makes both spellings the same call, always.
+    var J := W.Run.Offload ();
+
+    AssertEqual (True, J.WaitFor (4000));
+    AssertEqual (60100, W.Total);
+    AssertEqual (nil, J.Failure ());
+end
+
+test 'WaitFor On A Job Answers Whether The Work Ended In Time';
+begin
+    var W := OffloadWork (300);
+    var J := Offload (W.Run);
+
+    if not CarriersAvailable () then
+    begin
+        // The body ran on this execution before Offload answered, so it is
+        // already over and a wait of nothing is enough.
+        AssertEqual (True, J.WaitFor (0));
+        AssertEqual (60100, W.Total);
+        Exit;
+    end
+
+    // A carrier has it and the body naps 300 ms, so asking without waiting
+    // cannot honestly answer finished. The margin is three hundred times the
+    // call it is racing, and it grows as the machine slows.
+    AssertEqual (False, J.WaitFor (0));
+
+    AssertEqual (True, J.WaitFor (4000));
+    AssertEqual (60100, W.Total);
+end
+
+test 'A Job Keeps What Its Body Raised Rather Than Letting It Out';
+begin
+    var W := OffloadWork (0);
+
+    // Offload itself must not raise, whichever execution runs the body.
+    var J := Offload (W.Boom);
+
+    AssertEqual (True, J.WaitFor (4000));
+    AssertEqual ('out of the offloaded body', J.Failure ());
+    AssertEqual (0, W.Total);
+end
+
+test 'Offloaded Work Agrees Across Many Jobs At Once';
+begin
+    var Jobs := [];
+    var Works := [];
+
+    for var I := 1; I <= 12; I := I + 1 do
+    begin
+        var W := OffloadWork (0);
+        Works.Add (W);
+        Jobs.Add (Offload (W.Run));
+    end
+
+    for var J in Jobs do
+    begin
+        AssertEqual (True, J.WaitFor (6000));
+        AssertEqual (nil, J.Failure ());
+    end
+
+    // Every job computed the same total into its own object, so this pins that
+    // each ran exactly once. Derived from one rather than written down.
+    var Expected := Works[0].Total;
+    AssertTrue (Expected > 0);
+
+    for var W in Works do
+    begin
+        AssertEqual (Expected, W.Total);
     end
 end

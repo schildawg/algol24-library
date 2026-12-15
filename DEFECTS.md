@@ -14,6 +14,58 @@ Three kinds of thing, and the distinction matters:
 
 ## Defects
 
+### L-14 — `alg_carrier_leave` does not give the slot back, so a program may register about 64 carriers ever
+
+**Status:** open, found 2026-12-15 on 0.8.3, measured on the bytecode machine
+and reproducible in twelve lines.
+
+A carrier slot is allocated monotonically and never reused. Registering and
+leaving in matched pairs still exhausts the roster, after which
+`alg_carrier_enter` answers **-1** for the rest of the process.
+
+Twelve rounds, each starting ten pool carriers, running one piece of work and
+stopping them — every worker joined and every one called `alg_carrier_leave`,
+which is what `stopped 10` reports:
+
+```console
+here at start   0
+  round 1  started 10  stopped 10  here now 11
+  round 2  started 10  stopped 10  here now 22
+  round 3  started 10  stopped 10  here now 33
+  round 4  started 10  stopped 10  here now 44
+  round 5  started 10  stopped 10  here now 55
+  round 6  started 10  stopped 10  here now -1
+  ...
+  round 12 started 10  stopped 10  here now -1
+```
+
+⚠️ **The climb is the finding, not the refusal.** `here now` is the slot
+`alg_carrier_enter` answered for a thread that registered and left again
+immediately, so each round's ten pool carriers plus one probe move it by eleven
+— 11, 22, 33, 44, 55 — and nothing ever comes back. A roster that reused slots
+would answer the same small number every round.
+
+⚠️ **The cap is around 64 and it is a PROCESS budget, not a concurrent one.** A
+fresh process registers 24 carriers at once with no trouble, slots 1 to 24, so
+this is not a limit on how many may run together. It is a limit on how many may
+ever be started.
+
+**What it costs this library.** `threads`' suite churns pools across its carrier
+tests, so the last three of them ran out of roster and reported work that never
+ran: a join answering `-1`, `PoolRan` stuck at 0, and a `Job` that never
+finished. The tests now ask for fewer carriers each, with a comment naming this
+entry — the same treatment L-13's allocation case got, loudly rather than
+silently. Nothing about the fault is worked around: a program that starts a pool
+once, which is what a pool is for, will not meet it until it has started about
+64 carriers over its lifetime.
+
+**Why it matters beyond a test suite.** A long-running program that offloads in
+phases — a world loader that starts carriers for a level and stops them between
+levels, which is `prism`'s shape — reaches 64 in its seventh level and then
+silently stops getting carriers, because `Offload` falls back to running the
+body on the calling execution. Correct, and a sixth of the speed, with nothing
+said.
+
 ### L-13 — a pure computation answers differently on concurrent carriers, when it allocates
 
 **Status:** open here, **found and fixed in the core 2026-12-15, not yet in a

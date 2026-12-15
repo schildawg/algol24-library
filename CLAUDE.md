@@ -438,6 +438,29 @@ declaration to fit what libm happens to offer. `Trunc` is the worked case: libm'
   `1492` — so the first failure had two causes at once and the wrong one was the
   more obvious. The test now reads the expected figure off one job and asserts
   the others match it, which cannot be wrong by arithmetic.
+- ⚠️ **`check-reference.py` HAD H-5's FAULT TOO, AND EVERY REFERENCE EXAMPLE EVER
+  RUN CHECKED THE INSTALLED C.** It copies `./*ffi.so` into its work directory
+  and then ran a bare `algc` — so [FUN-017] resolved the shim **beside the
+  running binary**, which is the Cellar, and the copies it had just made were
+  never reached. It now copies the real processor into the work directory, the
+  same thing `test.sh` does and for the same reason, and **honours
+  `ALGOL24_PROCESSOR`**, which it silently ignored — so
+  `ALGOL24_PROCESSOR=algvm ./test.sh` had never checked a single example on the
+  machine. ⚠️ **It was found by the first examples that ever called a shim
+  symbol which had not shipped**: three new `threads` examples answered
+  `No foreign symbol 'alg_libthreads_cell_new'`, and that is also the whole red
+  control — a symbol existing only in the local build was unreachable before and
+  reachable after, which is exactly the claim. A perturbation was started and
+  abandoned as redundant.
+- ⚠️ **AND IT RAN EACH EXAMPLE WITH NO TIMEOUT, SO ONE LOOPING EXAMPLE HUNG THE
+  WHOLE CHECK IN SILENCE.** The abandoned control rebuilt `alg_libmath_round` to
+  answer `999999`, an example spun on it, and the script waited **thirty-six
+  minutes** saying nothing. There is now a per-example limit —
+  `EXAMPLE_SECONDS`, 60, overridable by `ALG_EXAMPLE_SECONDS` — counted as a
+  **failure** and not a skip, because an example that cannot finish does not
+  print what it claims. ⚠️ **A per-item timeout does not bound the run**: 130
+  examples at 60 s is over two hours, which is why the control was stopped
+  rather than waited out.
 - ⚠️ **THE CARRIER PRIMITIVES' SIGNATURES ARE IN `algol.h`, AND HAND-WRITING THEM
   FROM A DESCRIPTION COST A DAY'S LATENT H-1.** `algol.h` — the header this
   library already copies to compile a program, so reading it is not reading the
@@ -1249,10 +1272,10 @@ here spawns a **fresh program**, never forks.
 | `file` | whole-file: `ReadAll`, `WriteAll`, `AppendAll`, `ReadLines`, `WriteLines`, `Exists`, `IsDirectory`, `FileSize`, `Erase`, `Rename`, `CopyFile`; streaming: the `InFile` reader (`ReadLine`, `AtEnd`, `ReadBytes`) and the `OutFile` writer (`Write`, `WriteLine`, `WriteBytes`, `Flush`) with `AppendFile` inheriting it, each with `Position`, `Seek`, `Size` and an idempotent `Close`, no free-function aliases on any of them; `RecordFile` indexes fixed-width records by number — Turbo Pascal's `file of Record` with the width given rather than computed; directories through the `Directory` iterator and `Entries`, paths through `SplitPath` (answering a `PathParts`) and `FullPath`, which need no C at all; `fileffi.c` is C99 plus POSIX `dirent`, which mingw-w64 also ships — so it still cross-compiles for Windows | 43 | complete |
 | `strings` | `Trim`, `Upper`, `Lower`, `Repeat`, `Split`, `Join`, `Delete`, `Insert`, `Replace` — every one an `extension`, so each may be written `Trim (S)` or `S.Trim ()`; `Join`'s receiver is a List rather than a String; ASCII-only case, `Delete` and `Insert` total over any index, no C at all | 48 | complete |
 | `time` | `Now`, `UtcNow`, `At`, `UtcAt` answering a `DateTime` with `Text`; `UtcOffset`, `IsDaylightSaving`; `timeffi.c` is C89 `localtime_r`. `GetDate`/`GetTime`'s four `var` parameters become one returned object; `SetDate`/`SetTime` are absent, needing root | 9 | complete |
-| `threads` | virtual threads over the 0.7.0 coroutines, with the scheduler here: the `Thread` class (`Execute`, `Start`, `Terminate`/`Terminated`, `WaitFor`, `Finished`, `Synchronize`, `Queue`), `Spawn`, `Sleep`, `RunThreads`, `CriticalSection` (`Enter`, `TryEnter`, `Leave`) and a manual-reset `Gate` (`Signal`, `Reset`, `WaitFor`); one carrier, so nothing blocks and everything that waits gives way; `threadsffi.c` was **one** function, a nap, and now also carries the OS carrier layer -- `here`, `can_run`, `start`, `done`, `join`, `which` over `Handoff` and `alg_carrier_call`, a 32-slot table claimed by compare-exchange, and a **carrier pool** -- `start`, `submit`, `ran`, `queued`, `stop`, `which` over a 256-handle ring behind a mutex and a condition variable whose wait is declared blocking -- and **interlocked cells** addressed by index, `new`/`free`/`read`/`add`/`claim`/`swap` over a table of 256, `claim` being a compare-exchange so a thread can be owned by exactly one carrier; with a private `Parcel` in the unit so that what is parked is a catcher and never a consumer's body | 53 | complete |
+| `threads` | virtual threads over the 0.7.0 coroutines, with the scheduler here: the `Thread` class (`Execute`, `Start`, `Terminate`/`Terminated`, `WaitFor`, `Finished`, `Synchronize`, `Queue`), `Spawn`, `Sleep`, `RunThreads`, `CriticalSection` (`Enter`, `TryEnter`, `Leave`) and a manual-reset `Gate` (`Signal`, `Reset`, `WaitFor`); one carrier, so nothing blocks and everything that waits gives way; `threadsffi.c` was **one** function, a nap, and now also carries the OS carrier layer -- `here`, `can_run`, `start`, `done`, `join`, `which` over `Handoff` and `alg_carrier_call`, a 32-slot table claimed by compare-exchange, and a **carrier pool** -- `start`, `submit`, `ran`, `queued`, `stop`, `which` over a 256-handle ring behind a mutex and a condition variable whose wait is declared blocking -- and **interlocked cells** addressed by index, `new`/`free`/`read`/`add`/`claim`/`swap` over a table of 256, `claim` being a compare-exchange so a thread can be owned by exactly one carrier; with a private `Parcel` in the unit so that what is parked is a catcher and never a consumer's body. The carriers' public surface is **`Offload (Body) : Job`**, an `extension` so `Body.Offload ()` chains, with `Job.Finished`/`WaitFor`/`Failure` and `CarriersAvailable ()`; the body runs on the calling execution where a processor has no carriers, so a program is correct on all three | 58 | complete |
 | `dos` | `DiskFree`, `DiskSize` by path rather than drive number and unbounded rather than `LongInt`; `GetEnv`, `HasEnv`, `Environment` answering a List, `EnvName`/`EnvValue`; `Exec` through `posix_spawn` with an argument List and **no shell**; `dosffi.c` is POSIX, not C99 | 14 | complete |
 
-The Tests column is the unit's own `test` blocks, 641 in all — counted with
+The Tests column is the unit's own `test` blocks, 646 in all — counted with
 `grep -c "^test '"`, every one being top-level and single-quoted. `threads`
 added 34 of them on 2026-12-13, the last being the regression test for a
 liveness bug of its own that v0.4.0 shipped — see `NOTES-THREADS.md` §5c.

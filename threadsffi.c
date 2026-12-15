@@ -155,6 +155,7 @@ int64_t alg_libthreads_nap (int64_t millis)
 
 #ifndef _WIN32
 #include <pthread.h>
+#include <unistd.h>
 #endif
 
 #include <stdatomic.h>
@@ -642,6 +643,33 @@ static void *alg_pool_trampoline (void *arg)
     return NULL;
 }
 #endif
+
+/* How many carriers this machine could usefully run, clamped to the pool's
+ * table, and 1 where the host will not say.
+ *
+ * The pool would otherwise have to be sized by a guess, and a guess is wrong on
+ * both a laptop and a build machine. Clamped rather than refused so a caller
+ * asking for one per core gets a defined answer on a host with more cores than
+ * the table has slots.
+ */
+int64_t alg_libthreads_cpu_count (void)
+{
+    long count;
+
+#ifdef _WIN32
+    SYSTEM_INFO info;
+
+    GetSystemInfo (&info);
+    count = (long) info.dwNumberOfProcessors;
+#else
+    count = sysconf (_SC_NPROCESSORS_ONLN);
+#endif
+
+    if (count < 1)             count = 1;
+    if (count > ALG_POOL_MAX)  count = ALG_POOL_MAX;
+
+    return (int64_t) count;
+}
 
 /* Starts Count carriers and answers how many are running, or a negative
  * reason: -1 no carrier primitives, -2 a pool is already running, -3 the host
