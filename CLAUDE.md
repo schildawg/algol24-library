@@ -1501,6 +1501,20 @@ in units and in `REFERENCE.md` examples. 0.3.1 is where `Fields`, `TypeOf`,
 **not** use `New`, so L-6 never applied to it, and claiming 0.3.2 on its
 account would be wrong.
 
+⚠️ **FOR `Offload`, RECOMMEND THE RELEASE AFTER 0.8.4, AND SAY WHY RATHER
+THAN NAME A NUMBER THAT DOES NOT EXIST YET.** The floor for anything on a carrier
+is **0.8.1**, where the leave-side deadlock closed and carriers work at all. But
+the tapped **0.8.4** carries two carrier defects whose fixes are, as of library
+v0.5.0, only in the core's staged builds: `DEFECTS.md` **L-15**, under which
+**compiled** carrier code evaluates `and` and `or` through a shared static and
+answers wrongly — `100 < 10 and 1 < 10` measured true by the core — and **L-16**,
+a race on the handoff table that affects the machine too. Both verified fixed
+here against staged `v0.8.5-dev.3`, commit `334dd13`. ⚠️ **So on 0.8.4 `Offload`
+is correct interpreted, where the tree walker runs every body on the caller, and
+subject to both defects on the machine and compiled.** This paragraph names the
+release when one exists to check against `git tag`, not before — this file has
+named a release that never existed once already.
+
 ⚠️ **0.7.4 is what to recommend to anyone using `threads`, and for the VM it
 is closer to a requirement than advice.** 0.7.1 is where L-9 and L-10 close and
 where a coroutine gets a full stack (H-4), 0.7.2 is where L-12 closes, so a
