@@ -644,7 +644,7 @@ end
 /// list answers Any and arithmetic on it would spread that outward.
 function LineBitAt (N : Integer) : Integer;
 begin
-    Exit LineBits[N mod 16];
+    Exit (LineBits[N mod 16]) as Integer;
 end
 
 /// The eight rows of a built-in fill pattern.
@@ -653,7 +653,7 @@ end
 /// answers Any and a written-type field refuses it.
 function FillRowsOf (Style : Integer) : List;
 begin
-    if Style in FillRows then Exit FillRows[Style];
+    if Style in FillRows then Exit FillRows[Style] as List;
 
     Exit [0, 0, 0, 0, 0, 0, 0, 0];
 end
@@ -703,7 +703,7 @@ end
 /// and arithmetic on an Any is not what the caller wants back.
 function ThemedTo (Palette : Map, Name : Integer) : Integer;
 begin
-    Exit Palette[Name];
+    Exit (Palette[Name]) as Integer;
 end
 
 /// A palette checked over, or a raise saying what is wrong with it.
@@ -746,7 +746,7 @@ end
 /// declared return type is the laundering the checker accepts.
 function BrightOf (C : Integer) : Integer;
 begin
-    if C in BrightPartner then Exit BrightPartner[C];
+    if C in BrightPartner then Exit BrightPartner[C] as Integer;
 
     Exit C;
 end
@@ -756,7 +756,7 @@ end
 /// Private to this unit, on BrightOf's reasoning.
 function DimOf (C : Integer) : Integer;
 begin
-    if C in DimPartner then Exit DimPartner[C];
+    if C in DimPartner then Exit DimPartner[C] as Integer;
 
     Exit C;
 end
@@ -766,7 +766,7 @@ end
 /// Private to this unit, typed for the same reason as BrightOf.
 function GlyphWidthOf (Code : Integer) : Integer;
 begin
-    if Code in FontWidths then Exit FontWidths[Code];
+    if Code in FontWidths then Exit FontWidths[Code] as Integer;
 
     Exit FontHeight div 2;
 end
@@ -1058,7 +1058,7 @@ begin
         end
     end
 
-    Exit Wide;
+    Exit (Wide) as Integer;
 end
 
 /// Lit pixels in a rectangle of the framebuffer.
@@ -1583,9 +1583,9 @@ end
 function LocalXOf (S, X : Integer) : Integer;
 begin
     if S is Window then
-        Exit (X - (S.X1 - 1) * CellWidth () - 1) div CellWidth () + 1;
+        Exit ((X - (S.X1 - 1) * CellWidth () - 1) div CellWidth () + 1) as Integer;
 
-    Exit X - S.X + 1;
+    Exit (X - S.X + 1) as Integer;
 end
 
 /// A point of the logical space in a surface's own rows.
@@ -1594,9 +1594,9 @@ end
 function LocalYOf (S, Y : Integer) : Integer;
 begin
     if S is Window then
-        Exit (Y - (S.Y1 - 1) * CellHeight () - 1) div CellHeight () + 1;
+        Exit ((Y - (S.Y1 - 1) * CellHeight () - 1) div CellHeight () + 1) as Integer;
 
-    Exit Y - S.Y + 1;
+    Exit (Y - S.Y + 1) as Integer;
 end
 
 /// The topmost surface under a point of the logical space, or nil.
@@ -1909,7 +1909,7 @@ begin
 
             Drain ();
 
-            Exit E;
+            Exit (E) as Event;
         end
 
         PresentIfDue ();
@@ -2068,7 +2068,7 @@ begin
             begin
                 Drain ();
 
-                Exit E.Key;
+                Exit (E.Key) as Char;
             end
         end
 
@@ -3138,7 +3138,7 @@ begin
 
         if Word = 0 then Exit Transparent;
 
-        Exit Word + 16777216;
+        Exit (Word + 16777216) as Integer;
     end
 
     /// Fills the region around X, Y, stopping at pixels of the border color.
@@ -5080,7 +5080,7 @@ begin
 
     EnsureRoot ();
 
-    Exit Root.WhereX ();
+    Exit (Root.WhereX ()) as Integer;
 end
 
 /// The screen cursor's row, counting from 1.
@@ -5096,7 +5096,7 @@ begin
 
     EnsureRoot ();
 
-    Exit Root.WhereY ();
+    Exit (Root.WhereY ()) as Integer;
 end
 
 /// Sets the screen's ink; `+ Blink` makes it blink.
@@ -5319,7 +5319,7 @@ begin
 
     EnsureRoot ();
 
-    Exit Root.GetPalette ();
+    Exit (Root.GetPalette ()) as Map;
 end
 
 /// Deletes the cursor's row of the screen; the rows below move up.
@@ -5475,8 +5475,8 @@ end
 /// What the sixteen names mean on a surface. See `SetPalette`.
 function GetPalette (Surface) : Map;
 begin
-    if Surface is Window then Exit Surface.GetPalette ();
-    if Surface is ViewPort then Exit Surface.GetPalette ();
+    if Surface is Window then Exit Surface.GetPalette () as Map;
+    if Surface is ViewPort then Exit Surface.GetPalette () as Map;
 
     raise 'GetPalette wants a Window or a ViewPort.';
 end

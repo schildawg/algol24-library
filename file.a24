@@ -845,7 +845,7 @@ begin
 
         this.Known := False;
 
-        Exit this.Pending;
+        Exit (this.Pending) as String;
     end
 
     /// Releases the handle, and does nothing when already closed.
@@ -933,7 +933,7 @@ begin
     /// The three put back together, which is the path they came from.
     function Text () : String;
     begin
-        Exit this.Dir + this.Name + this.Ext;
+        Exit (this.Dir + this.Name + this.Ext) as String;
     end
 end
 
@@ -1172,7 +1172,7 @@ begin
 
         if N < 0 then raise 'Count: this file cannot be measured.';
 
-        Exit N div this.Width;
+        Exit (N div this.Width) as Integer;
     end
 
     /// Record N, as a Buffer of its own.
@@ -1409,7 +1409,7 @@ begin
     /// ask freely.
     function Refill () : Integer;
     begin
-        if this.At < this.Have then Exit this.Have - this.At;
+        if this.At < this.Have then Exit (this.Have - this.At) as Integer;
         if this.Ended then Exit 0;
 
         var N := RawReadInto (this.Handle, this.Window.Address, 0, WindowSize);
@@ -1488,7 +1488,7 @@ begin
 
             if Found >= 0 then
             begin
-                this.At := this.At + 1;      // step over the newline itself
+                this.At := (this.At + 1) as Integer;      // step over the newline itself
 
                 break;
             end
@@ -1548,7 +1548,7 @@ begin
             RawCopyBytes (Into.Address, Offset + Got,
                           this.Window.Address, this.At, Want);
 
-            this.At := this.At + Want;
+            this.At := (this.At + Want) as Integer;
             Got     := Got + Want;
         end
 
@@ -1576,7 +1576,7 @@ begin
         // not yet handed to the caller, so the handle is ahead by whatever is
         // left in it. Reporting the handle's own figure would be wrong by up
         // to one window.
-        Exit Where - (this.Have - this.At);
+        Exit (Where - (this.Have - this.At)) as Integer;
     end
 
     /// Moves so that the next read starts at Offset bytes from the beginning.

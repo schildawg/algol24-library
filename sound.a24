@@ -219,7 +219,7 @@ end
 /// Private to this unit, and typed because a map read answers Any.
 function StepOf (Letter : Char) : Integer;
 begin
-    Exit NoteStep[Letter];
+    Exit (NoteStep[Letter]) as Integer;
 end
 
 /// The MIDI note number of a letter in an octave, with its accidentals.

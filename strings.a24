@@ -82,7 +82,7 @@ end
 /// `Upper Raises The ASCII Letters And Leaves The Rest`
 extension function Upper (S : String) : String;
 begin
-    Exit ToUpper (S);
+    Exit (ToUpper (S)) as String;
 end
 
 /// S with its ASCII uppercase letters lowered, and every other character left
@@ -98,7 +98,7 @@ end
 /// `Lower Lowers The ASCII Letters And Leaves The Rest`
 extension function Lower (S : String) : String;
 begin
-    Exit ToLower (S);
+    Exit (ToLower (S)) as String;
 end
 
 // ------------------------------------------------------------------- building

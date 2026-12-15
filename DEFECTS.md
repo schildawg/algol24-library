@@ -470,6 +470,39 @@ from where it was caused.
 
 ### The count this library owed, and who measured it
 
+⚠️ **AND SINCE 2026-12-15 THE ZERO IS MEASURED ON THE UNTYPED PATH TOO, WHICH
+IS THE PATH THE PARAGRAPHS BELOW COULD NOT REACH.** What follows was true and
+incomplete: the return-type check runs on every compile and refuses a *known*
+mismatch, so a green suite proved no known mismatch existed. It proved nothing
+about the **untyped** sites, which is the whole of this defect — the check does
+not look at them. The core's 0.8.4 warning named them: **55 sites**, `graph`
+19, `crt` 13, `threads` 10, `file` 7, `reflect` 3, `strings` 2, `sound` 1.
+
+Every one now carries `as T`, which restores the check where the declaration
+wanted it — a wrong value at a cast **raises** rather than flowing on. So the
+suite going green after the casts is the measurement the paragraphs below
+assumed: **none of the 55 was laundering a wrong type.** Both processors, every
+unit, 130 reference examples 0 wrong, and zero warnings left in the library.
+
+⚠️ **The cast costs no floor, and that was measured by the core rather than
+read off the specification.** They built v0.1.6 and v0.1.0 from their tags and
+ran the cast in a return, a declaration and a field write, interpreted and
+compiled: correct in all twelve cells. `as` has been in the language since
+v0.1.0, so `strings`, `sound` and `crt` stay at 0.1.6.
+
+⚠️ **AND THE CASTS CAUGHT A MISTAKE OF THEIR OWN ON THE FIRST RUN, WHICH IS
+THE ARGUMENT FOR THEM.** Thirty-two were applied programmatically from the
+warning's own text, which names the expected type, and all thirty-two were
+right. Fifteen sat in shapes the script could not parse and were typed by hand
+— and **two of those fifteen were wrong**: `FillRowsOf` cast to `Integer` where
+it answers `List`, `GetPalette` to `List` where it answers `Map`. The suite
+answered `Expected List, found Integer.` at first use, `graph` failed to load,
+and 57 reference examples went red with it. **A wrong cast fails loudly; a
+missing one is silent** — which is the trade the casts exist to make, shown on
+the library's own author. The read types were never wrong; the remembered ones
+were wrong at the rate a guess is.
+
+
 ⚠️ **The answer is 0, and the proof is better than the scan that first
 produced it.** This repository's own suite is the measurement: the return-type
 check runs on **every compile**, so it has already run over all thirteen units

@@ -440,7 +440,7 @@ private var VerdictReason : String := 'not asked';
 /// 0.8.0
 private function CarriersRunWork () : Boolean;
 begin
-    if Verdict <> nil then Exit Verdict;
+    if Verdict <> nil then Exit Verdict as Boolean;
 
     Verdict := False;
 
@@ -479,7 +479,7 @@ begin
         end
     end
 
-    Exit Verdict;
+    Exit Verdict as Boolean;
 end
 
 /// Runs the bodies `Queue` has left for the main carrier.
@@ -512,7 +512,7 @@ begin
     Active := T;
 
     try
-        Exit T.Co.Resume ();
+        Exit T.Co.Resume () as Boolean;
     except
         on Thrown do
         begin
@@ -715,7 +715,7 @@ begin
     begin
         if this.Co = nil then Exit False;
 
-        Exit this.Co.Done;
+        Exit this.Co.Done as Boolean;
     end
 
     /// Asks this thread to stop, by setting `Terminated`.
@@ -975,7 +975,7 @@ begin
             if OnThread () then Yield (); else Nap (1);
         end
 
-        Exit this.Finished ();
+        Exit this.Finished () as Boolean;
     end
 
     /// What escaped the body, and `nil` where nothing did.
@@ -1218,7 +1218,7 @@ begin
     /// Whether this execution is the one holding it.
     function Mine () : Boolean;
     begin
-        Exit this.Held and (this.Holder = Active);
+        Exit (this.Held and (this.Holder = Active)) as Boolean;
     end
 
     /// Takes the section if it is free or already this execution's.
@@ -1232,7 +1232,7 @@ begin
     begin
         if this.Mine () then
         begin
-            this.Depth := this.Depth + 1;
+            this.Depth := (this.Depth + 1) as Integer;
 
             Exit True;
         end
@@ -1273,7 +1273,7 @@ begin
         if not this.Mine () then
             raise 'CriticalSection.Leave: this execution does not hold the section.';
 
-        this.Depth := this.Depth - 1;
+        this.Depth := (this.Depth - 1) as Integer;
 
         if this.Depth = 0 then
         begin
@@ -1319,7 +1319,7 @@ begin
     procedure Signal ();
     begin
         this.Open := True;
-        this.Signals := this.Signals + 1;
+        this.Signals := (this.Signals + 1) as Integer;
     end
 
     /// Shuts the gate, without undoing a signal anybody is already waiting on.
@@ -3014,7 +3014,7 @@ begin
         for var I := 1; I <= 1000; I := I + 1 do
         begin
             CellAdd (this.Cell, 1);
-            this.Did := this.Did + 1;
+            this.Did := (this.Did + 1) as Integer;
         end
     end
 end

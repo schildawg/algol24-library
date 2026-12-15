@@ -98,7 +98,7 @@ begin
 
     if IsInstance (X) then
     begin
-        if Seen.Contains (X) then Exit '<' + TypeOf (X).Name + ' seen>';
+        if Seen.Contains (X) then Exit ('<' + TypeOf (X).Name + ' seen>') as String;
 
         Seen.Add (X);
 
@@ -113,7 +113,7 @@ begin
             First := False;
         end
 
-        Exit Out + ')';
+        Exit (Out + ')') as String;
     end
 
     var Kind := TypeOf (X).Name;
@@ -144,7 +144,7 @@ begin
 
     if IsOrdered (Kind) or Kind = 'Set' then
     begin
-        if Seen.Contains (X) then Exit '<' + Kind + ' seen>';
+        if Seen.Contains (X) then Exit ('<' + Kind + ' seen>') as String;
 
         Seen.Add (X);
 
