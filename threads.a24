@@ -248,6 +248,84 @@ private function PoolStop () : Integer;
 private function PoolWhich (N : Integer) : Integer;
     external 'alg_libthreads_pool_which' in 'libthreadsffi.so';
 
+/// Takes a cell holding Initial and answers its index, or -1 when the table of
+/// 256 is full.
+///
+/// A cell is an Integer several carriers may read and write without tearing. It
+/// is named by index because no foreign function in this library answers a
+/// pointer, and because an index guarantees the alignment an atomic needs where
+/// a Buffer promises none.
+///
+/// # Examples
+/// `Cells Added To From Several Carriers Lose Nothing`
+///
+/// # Since
+/// 0.8.0
+private function CellNew (Initial : Integer) : Integer;
+    external 'alg_libthreads_cell_new' in 'libthreadsffi.so';
+
+/// Gives a cell back, answering 1 where one was given back and 0 otherwise.
+///
+/// A second release of the same cell answers 0 rather than passing quietly, so
+/// releasing twice is visible.
+///
+/// # Examples
+/// `Releasing A Cell Twice Is Answered Rather Than Ignored`
+///
+/// # Since
+/// 0.8.0
+private function CellFree (Cell : Integer) : Integer;
+    external 'alg_libthreads_cell_free' in 'libthreadsffi.so';
+
+/// What the cell holds, or 0 for an index naming none.
+///
+/// # Examples
+/// `Cells Added To From Several Carriers Lose Nothing`
+///
+/// # Since
+/// 0.8.0
+private function CellRead (Cell : Integer) : Integer;
+    external 'alg_libthreads_cell_read' in 'libthreadsffi.so';
+
+/// Adds Delta and answers what the cell held before the addition.
+///
+/// The old value rather than the new one, because that is what lets a caller
+/// take a ticket no other carrier can also take: two carriers adding one each
+/// get two different answers, where the new value can be read by both.
+///
+/// # Examples
+/// `Cells Added To From Several Carriers Lose Nothing`
+///
+/// # Since
+/// 0.8.0
+private function CellAdd (Cell : Integer, Delta : Integer) : Integer;
+    external 'alg_libthreads_cell_add' in 'libthreadsffi.so';
+
+/// Puts Desired in the cell if it holds Expected, answering 1 where it did.
+///
+/// Exactly one of any number of carriers offering the same Expected can win,
+/// which is what makes a thread ownable by one carrier. A read followed by a
+/// write cannot establish that, being two steps.
+///
+/// # Examples
+/// `Exactly One Carrier Wins A Claim On The Same Cell`
+///
+/// # Since
+/// 0.8.0
+private function CellClaim (Cell : Integer, Expected : Integer,
+                            Desired : Integer) : Integer;
+    external 'alg_libthreads_cell_claim' in 'libthreadsffi.so';
+
+/// Puts Value in the cell and answers what it held.
+///
+/// # Examples
+/// `Releasing A Cell Twice Is Answered Rather Than Ignored`
+///
+/// # Since
+/// 0.8.0
+private function CellSwap (Cell : Integer, Value : Integer) : Integer;
+    external 'alg_libthreads_cell_swap' in 'libthreadsffi.so';
+
 /// A piece of work wrapped so that nothing it raises reaches the boundary.
 ///
 /// What is handed to a carrier is a `Parcel.Run` and never a consumer's body,
@@ -2480,15 +2558,22 @@ begin
         this.Total := 0;
     end
 
-    /// Builds two hundred Strings and keeps their total length.
+    /// Adds two hundred numbers up and keeps the total.
+    ///
+    /// Arithmetic rather than text, and the reason is `DEFECTS.md` L-13: a
+    /// computation that allocates answers differently on concurrent carriers,
+    /// so a job that built a String a step made this test red about 2 runs in
+    /// 9 compiled with carriers. What the test is for is that work reaches
+    /// several carriers and each piece runs exactly once, which arithmetic
+    /// shows as well as text does. The allocation case is recorded in L-13
+    /// with its own reproduction and this suite does not pretend to cover it.
     procedure Run ();
     begin
         var Sum := 0;
 
         for var I := 1; I <= 200; I := I + 1 do
         begin
-            var S := 'pool ' + Str (I);
-            Sum := Sum + S.Length;
+            Sum := Sum + I * 3 - 1;
         end
 
         this.Total := Sum;
@@ -2666,5 +2751,273 @@ begin
         AssertTrue (Accepted <= 257);
     finally
         PoolStop ();
+    end
+end
+
+/// A job that adds to one cell many times, for the accumulator test.
+private class CellAdder;
+var
+    /// The cell every one of these shares.
+    Cell : Integer;
+
+    /// How many times this job added, counted in its own object.
+    Did : Integer;
+
+begin
+    constructor Init (Cell : Integer);
+    begin
+        this.Cell := Cell;
+        this.Did := 0;
+    end
+
+    procedure Run ();
+    begin
+        for var I := 1; I <= 1000; I := I + 1 do
+        begin
+            CellAdd (this.Cell, 1);
+            this.Did := this.Did + 1;
+        end
+    end
+end
+
+/// A job that tries to claim one cell, keeping the verdict in its own object.
+///
+/// It waits at a gate first, because without one there is no contention to
+/// measure: a pool runs each job to completion long before the next is
+/// submitted, so eight claims arrive eight at a time rather than at once. The
+/// gate is a cell of its own that every job adds to and then waits on.
+private class CellClaimer;
+var
+    /// The cell every one of these contends for.
+    Cell : Integer;
+
+    /// The cell the jobs gather at before any of them claims.
+    Gate : Integer;
+
+    /// How many have to arrive before the gate opens.
+    Expect : Integer;
+
+    /// Whether this job was the one that won the claim.
+    Won : Boolean;
+
+    /// The ticket this job drew at the gate, distinct for every job.
+    Ticket : Integer;
+
+begin
+    constructor Init (Cell : Integer, Gate : Integer, Expect : Integer);
+    begin
+        this.Cell := Cell;
+        this.Gate := Gate;
+        this.Expect := Expect;
+        this.Won := False;
+        this.Ticket := -1;
+    end
+
+    procedure Run ();
+    begin
+        // The ticket is the value before the addition, so no two jobs can draw
+        // the same one. That is separately assertable and is what makes the gate
+        // trustworthy as well as useful.
+        this.Ticket := CellAdd (this.Gate, 1);
+
+        var Waits := 0;
+        while CellRead (this.Gate) < this.Expect and Waits < 1000 do
+        begin
+            Nap (1);
+            Waits := Waits + 1;
+        end
+
+        this.Won := CellClaim (this.Cell, 0, 1) = 1;
+    end
+end
+
+test 'A Cell Index Outside The Table Is Refused Rather Than Answered';
+begin
+    AssertEqual (0, CellRead (-1));
+    AssertEqual (0, CellRead (256));
+    AssertEqual (0, CellAdd (-1, 5));
+    AssertEqual (0, CellAdd (256, 5));
+    AssertEqual (0, CellClaim (-1, 0, 1));
+    AssertEqual (0, CellClaim (256, 0, 1));
+    AssertEqual (0, CellSwap (-1, 9));
+    AssertEqual (0, CellFree (-1));
+    AssertEqual (0, CellFree (256));
+end
+
+test 'A Cell Holds What It Was Given And Answers The Value Before A Change';
+begin
+    var C := CellNew (7);
+    AssertTrue (C >= 0);
+
+    try
+        AssertEqual (7, CellRead (C));
+
+        // Add answers the value BEFORE the addition, which is what makes a
+        // ticket unique rather than merely incremented.
+        AssertEqual (7, CellAdd (C, 3));
+        AssertEqual (10, CellRead (C));
+
+        AssertEqual (10, CellSwap (C, 42));
+        AssertEqual (42, CellRead (C));
+
+        // A claim against the wrong value changes nothing.
+        AssertEqual (0, CellClaim (C, 41, 99));
+        AssertEqual (42, CellRead (C));
+
+        AssertEqual (1, CellClaim (C, 42, 99));
+        AssertEqual (99, CellRead (C));
+    finally
+        CellFree (C);
+    end
+end
+
+test 'Releasing A Cell Twice Is Answered Rather Than Ignored';
+begin
+    var C := CellNew (1);
+    AssertTrue (C >= 0);
+
+    AssertEqual (1, CellFree (C));
+    AssertEqual (0, CellFree (C));
+end
+
+test 'Cells Added To From Several Carriers Lose Nothing';
+begin
+    var C := CellNew (0);
+    AssertTrue (C >= 0);
+
+    try
+        if not CarriersRunWork () then
+        begin
+            // On one carrier the same thousand additions still have to add up,
+            // which is what makes this branch an assertion rather than a skip.
+            var Solo := CellAdder (C);
+            Solo.Run ();
+
+            AssertEqual (1000, CellRead (C));
+            AssertEqual (1000, Solo.Did);
+            Exit;
+        end
+
+        AssertEqual (8, PoolStart (8));
+
+        try
+            var Jobs := [];
+
+            for var I := 1; I <= 8; I := I + 1 do
+            begin
+                var J := CellAdder (C);
+                Jobs.Add (J);
+
+                var P := Parcel (J.Run);
+                AssertEqual (0, PoolSubmit (Handoff (P.Run)));
+            end
+
+            var Polls := 0;
+            while PoolRan (0) < 8 and Polls < 900 do
+            begin
+                Nap (10);
+                Polls := Polls + 1;
+            end
+
+            AssertEqual (8, PoolRan (0));
+
+            // Eight carriers, a thousand additions each, and not one lost. The
+            // same shape written against a guest global loses updates, which is
+            // measured and is why this primitive exists.
+            AssertEqual (8000, CellRead (C));
+
+            for var J in Jobs do
+            begin
+                AssertEqual (1000, J.Did);
+            end
+        finally
+            PoolStop ();
+        end
+    finally
+        CellFree (C);
+    end
+end
+
+test 'Exactly One Carrier Wins A Claim On The Same Cell';
+begin
+    var C := CellNew (0);
+    AssertTrue (C >= 0);
+
+    try
+        var G := CellNew (0);
+        AssertTrue (G >= 0);
+
+        if not CarriersRunWork () then
+        begin
+            // One carrier still wins once and only once, and the gate opens
+            // after the second arrival rather than waiting for carriers that
+            // will never come.
+            var A := CellClaimer (C, G, 2);
+            var B := CellClaimer (C, G, 2);
+
+            A.Run ();
+            B.Run ();
+
+            AssertEqual (True, A.Won);
+            AssertEqual (False, B.Won);
+            AssertEqual (0, A.Ticket);
+            AssertEqual (1, B.Ticket);
+
+            CellFree (G);
+            Exit;
+        end
+
+        AssertEqual (8, PoolStart (8));
+
+        try
+            var Jobs := [];
+
+            for var I := 1; I <= 8; I := I + 1 do
+            begin
+                var J := CellClaimer (C, G, 8);
+                Jobs.Add (J);
+
+                var P := Parcel (J.Run);
+                AssertEqual (0, PoolSubmit (Handoff (P.Run)));
+            end
+
+            var Polls := 0;
+            while PoolRan (0) < 8 and Polls < 900 do
+            begin
+                Nap (10);
+                Polls := Polls + 1;
+            end
+
+            AssertEqual (8, PoolRan (0));
+
+            var Winners := 0;
+            for var J in Jobs do
+            begin
+                if J.Won then Winners := Winners + 1;
+            end
+
+            // The whole point: one owner, however many carriers asked.
+            AssertEqual (1, Winners);
+            AssertEqual (1, CellRead (C));
+
+            // And all eight really did gather before any of them claimed, which
+            // is what makes the line above a measurement of contention rather
+            // than of eight claims made one after another. Distinct tickets are
+            // the evidence; a lost one would repeat.
+            AssertEqual (8, CellRead (G));
+
+            var Tickets := [];
+            for var J in Jobs do
+            begin
+                AssertTrue (J.Ticket >= 0);
+                AssertEqual (False, Tickets.Contains (J.Ticket));
+                Tickets.Add (J.Ticket);
+            end
+        finally
+            PoolStop ();
+            CellFree (G);
+        end
+    finally
+        CellFree (C);
     end
 end

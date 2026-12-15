@@ -395,6 +395,21 @@ declaration to fit what libm happens to offer. `Trunc` is the worked case: libm'
   work`, `a carrier could not be started`, `carriers run work` — and the
   refusing branches assert that the recorded reason agrees with what the
   predicate says independently, which is a check rather than a tautology.
+- ⚠️ **A COMPUTATION THAT ALLOCATES ANSWERS DIFFERENTLY ON CONCURRENT CARRIERS —
+  `DEFECTS.md` L-13, AND IT SHAPES WHAT A CARRIER TEST MAY DO.** A method that
+  builds a String a step and sums the lengths disagrees **with itself**, both
+  above and below the true figure, when several carriers run guest work at once:
+  14 of 320 jobs in the reduction. Narrowed with the single-carrier control
+  first — arithmetic across 8 carriers is **0 wrong of 960**, String building is
+  **4, 13 and 8 wrong of 320**, and one carrier is **0 of 320**. So a carrier
+  test here does **arithmetic**, which shows that work reached several carriers
+  and ran once each just as well, and L-13 carries the allocation case with its
+  own reproduction. ⚠️ **The first run of that narrowing reported "integer wrong
+  320" and that was a hand-written constant, not a fault** — 60000 where the sum
+  is 60100 — caught because the **control was wrong the same way**, which is the
+  general rule: a failure that appears in the control as well as the experiment
+  is in the instrument. Second time in one session that a figure written down
+  rather than derived cost a round.
 - ⚠️ **THE POOL'S WAIT IS THE FIRST BLOCKING DECLARATION IN THIS LIBRARY THAT IS
   NOT INERT, AND THE SUITE CANNOT SEE IT.** A pool carrier asleep on a condition
   variable is **registered and idle**, which is exactly what
@@ -1200,10 +1215,10 @@ here spawns a **fresh program**, never forks.
 | `file` | whole-file: `ReadAll`, `WriteAll`, `AppendAll`, `ReadLines`, `WriteLines`, `Exists`, `IsDirectory`, `FileSize`, `Erase`, `Rename`, `CopyFile`; streaming: the `InFile` reader (`ReadLine`, `AtEnd`, `ReadBytes`) and the `OutFile` writer (`Write`, `WriteLine`, `WriteBytes`, `Flush`) with `AppendFile` inheriting it, each with `Position`, `Seek`, `Size` and an idempotent `Close`, no free-function aliases on any of them; `RecordFile` indexes fixed-width records by number — Turbo Pascal's `file of Record` with the width given rather than computed; directories through the `Directory` iterator and `Entries`, paths through `SplitPath` (answering a `PathParts`) and `FullPath`, which need no C at all; `fileffi.c` is C99 plus POSIX `dirent`, which mingw-w64 also ships — so it still cross-compiles for Windows | 43 | complete |
 | `strings` | `Trim`, `Upper`, `Lower`, `Repeat`, `Split`, `Join`, `Delete`, `Insert`, `Replace` — every one an `extension`, so each may be written `Trim (S)` or `S.Trim ()`; `Join`'s receiver is a List rather than a String; ASCII-only case, `Delete` and `Insert` total over any index, no C at all | 48 | complete |
 | `time` | `Now`, `UtcNow`, `At`, `UtcAt` answering a `DateTime` with `Text`; `UtcOffset`, `IsDaylightSaving`; `timeffi.c` is C89 `localtime_r`. `GetDate`/`GetTime`'s four `var` parameters become one returned object; `SetDate`/`SetTime` are absent, needing root | 9 | complete |
-| `threads` | virtual threads over the 0.7.0 coroutines, with the scheduler here: the `Thread` class (`Execute`, `Start`, `Terminate`/`Terminated`, `WaitFor`, `Finished`, `Synchronize`, `Queue`), `Spawn`, `Sleep`, `RunThreads`, `CriticalSection` (`Enter`, `TryEnter`, `Leave`) and a manual-reset `Gate` (`Signal`, `Reset`, `WaitFor`); one carrier, so nothing blocks and everything that waits gives way; `threadsffi.c` was **one** function, a nap, and now also carries the OS carrier layer -- `here`, `can_run`, `start`, `done`, `join`, `which` over `Handoff` and `alg_carrier_call`, a 32-slot table claimed by compare-exchange, and a **carrier pool** -- `start`, `submit`, `ran`, `queued`, `stop`, `which` over a 256-handle ring behind a mutex and a condition variable whose wait is declared blocking -- with a private `Parcel` in the unit so that what is parked is a catcher and never a consumer's body | 47 | complete |
+| `threads` | virtual threads over the 0.7.0 coroutines, with the scheduler here: the `Thread` class (`Execute`, `Start`, `Terminate`/`Terminated`, `WaitFor`, `Finished`, `Synchronize`, `Queue`), `Spawn`, `Sleep`, `RunThreads`, `CriticalSection` (`Enter`, `TryEnter`, `Leave`) and a manual-reset `Gate` (`Signal`, `Reset`, `WaitFor`); one carrier, so nothing blocks and everything that waits gives way; `threadsffi.c` was **one** function, a nap, and now also carries the OS carrier layer -- `here`, `can_run`, `start`, `done`, `join`, `which` over `Handoff` and `alg_carrier_call`, a 32-slot table claimed by compare-exchange, and a **carrier pool** -- `start`, `submit`, `ran`, `queued`, `stop`, `which` over a 256-handle ring behind a mutex and a condition variable whose wait is declared blocking -- and **interlocked cells** addressed by index, `new`/`free`/`read`/`add`/`claim`/`swap` over a table of 256, `claim` being a compare-exchange so a thread can be owned by exactly one carrier; with a private `Parcel` in the unit so that what is parked is a catcher and never a consumer's body | 52 | complete |
 | `dos` | `DiskFree`, `DiskSize` by path rather than drive number and unbounded rather than `LongInt`; `GetEnv`, `HasEnv`, `Environment` answering a List, `EnvName`/`EnvValue`; `Exec` through `posix_spawn` with an argument List and **no shell**; `dosffi.c` is POSIX, not C99 | 14 | complete |
 
-The Tests column is the unit's own `test` blocks, 635 in all — counted with
+The Tests column is the unit's own `test` blocks, 640 in all — counted with
 `grep -c "^test '"`, every one being top-level and single-quoted. `threads`
 added 34 of them on 2026-12-13, the last being the regression test for a
 liveness bug of its own that v0.4.0 shipped — see `NOTES-THREADS.md` §5c.

@@ -777,3 +777,125 @@ int64_t alg_libthreads_pool_which (int64_t n)
 
     return alg_pool_workers[n].which;
 }
+
+/* ------------------------------------------------ interlocked cells ----- */
+
+/* Cells that several carriers may read and write without tearing, addressed by
+ * index rather than by address.
+ *
+ * `CLAUDE.md` forbids any foreign function here answering a pointer, from H-2 --
+ * a String returned from C borrows its bytes -- so no address crosses. The
+ * cells live here and a caller names one by its index, following `sound`'s own
+ * precedent: `soundffi.c` owns `clips[MAX_CLIPS]` and `LoadSound` answers a slot
+ * with -1 for a full table. That also guarantees the alignment an atomic needs,
+ * which a Buffer carries no promise of.
+ *
+ * `Claim` is the one that matters and the reason this exists: a thread has to
+ * be owned by exactly one carrier, and a read followed by a write cannot
+ * establish that -- measured in this library, twelve additions to a guest
+ * global across four carriers landing as eleven. A compare-exchange is one
+ * step, so exactly one of several carriers can win the same cell.
+ */
+
+#define ALG_CELLS_MAX 256
+
+static atomic_llong alg_cells[ALG_CELLS_MAX];
+static atomic_int   alg_cells_taken[ALG_CELLS_MAX];
+
+/* Takes an unused cell, sets it to Initial and answers its index, or -1 when
+ * the table is full.
+ */
+int64_t alg_libthreads_cell_new (int64_t initial)
+{
+    int i;
+
+    for (i = 0; i < ALG_CELLS_MAX; i += 1)
+    {
+        int expected = 0;
+
+        if (atomic_compare_exchange_strong (&alg_cells_taken[i], &expected, 1))
+        {
+            atomic_store (&alg_cells[i], (long long) initial);
+            return (int64_t) i;
+        }
+    }
+
+    return -1;
+}
+
+/* Gives a cell back. Answers 1 where one was given back and 0 otherwise, so a
+ * double release is visible rather than silent.
+ */
+int64_t alg_libthreads_cell_free (int64_t cell)
+{
+    int expected = 1;
+
+    if (cell < 0 || cell >= ALG_CELLS_MAX)
+    {
+        return 0;
+    }
+
+    return atomic_compare_exchange_strong (&alg_cells_taken[cell], &expected, 0)
+         ? 1 : 0;
+}
+
+/* What the cell holds, or 0 for an index that names none. */
+int64_t alg_libthreads_cell_read (int64_t cell)
+{
+    if (cell < 0 || cell >= ALG_CELLS_MAX)
+    {
+        return 0;
+    }
+
+    return (int64_t) atomic_load (&alg_cells[cell]);
+}
+
+/* Adds Delta and answers what the cell held BEFORE the addition, or 0 for an
+ * index that names none.
+ *
+ * The old value rather than the new one, because that is what lets a caller
+ * take a distinct ticket: two carriers adding one each get two different
+ * answers, where the new value can be read by both.
+ */
+int64_t alg_libthreads_cell_add (int64_t cell, int64_t delta)
+{
+    if (cell < 0 || cell >= ALG_CELLS_MAX)
+    {
+        return 0;
+    }
+
+    return (int64_t) atomic_fetch_add (&alg_cells[cell], (long long) delta);
+}
+
+/* Puts Desired in the cell if and only if it holds Expected, answering 1 where
+ * it did and 0 where it did not or the index names no cell.
+ *
+ * The whole point of this file. Exactly one of any number of carriers offering
+ * the same Expected can win.
+ */
+int64_t alg_libthreads_cell_claim (int64_t cell, int64_t expected,
+                                   int64_t desired)
+{
+    long long want = (long long) expected;
+
+    if (cell < 0 || cell >= ALG_CELLS_MAX)
+    {
+        return 0;
+    }
+
+    return atomic_compare_exchange_strong (&alg_cells[cell], &want,
+                                           (long long) desired) ? 1 : 0;
+}
+
+/* Puts Value in the cell and answers what it held, or 0 for an index that names
+ * none.
+ */
+int64_t alg_libthreads_cell_swap (int64_t cell, int64_t value)
+{
+    if (cell < 0 || cell >= ALG_CELLS_MAX)
+    {
+        return 0;
+    }
+
+    return (int64_t) atomic_exchange (&alg_cells[cell], (long long) value);
+}

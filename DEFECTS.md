@@ -14,6 +14,66 @@ Three kinds of thing, and the distinction matters:
 
 ## Defects
 
+### L-13 — a pure computation answers differently on concurrent carriers, when it allocates
+
+**Status:** open, found 2026-12-14 on 0.8.1, compiled with `-DALG_CARRIERS`;
+the bytecode machine faults outright under the same load.
+
+A method that builds a String per iteration and sums the lengths answers a
+**different total each time it is called**, when several carriers are running
+guest work at once. The same method on one carrier is exact over the same
+number of runs.
+
+⚠️ **Each job disagrees with ITSELF, which is what rules out the measuring
+program.** The reduction has one class whose `Run` calls its own `Total ()`
+twice and stores both answers in its own fields. Nothing is shared with any
+other job, nothing is accumulated across them, and the pool hands each handle to
+exactly one carrier — a second call on a spent handle would raise, and the
+status counter for raised work reads 0 throughout.
+
+```
+  disagreed: first 1494 second 1492
+  disagreed: first 1493 second 1492
+  disagreed: first 1490 second 1492
+  disagreed: first 1492 second 1491
+  ...
+jobs 320  wrong 14
+```
+
+⚠️ **The deviation goes BOTH WAYS** — 1490 and 1491 below the true 1492, 1493
+and 1494 above it — so it is not characters being lost. A `String`'s length is
+coming back wrong.
+
+**Narrowed to allocation, with the single-carrier control first.** One class,
+two sums per job: one that allocates nothing and one that builds a String a
+step.
+
+| | integer sum wrong | String sum wrong |
+| --- | --- | --- |
+| 8 carriers, three runs of 320 jobs | **0 of 960** | **4**, then **13**, then **8**, of 320 each |
+| 1 carrier, 320 jobs | **0** | **0** |
+
+So arithmetic across carriers is clean and **allocation is not**, and more than
+one carrier is required to see it.
+
+⚠️ **AND THE FIRST VERSION OF THIS MEASUREMENT REPORTED "integer wrong 320",
+WHICH WAS A WRONG CONSTANT AND NOT A FAULT.** The expected figure had been
+written by hand as 60000 where the sum is 60100. The single-carrier control is
+what exposed it, by being wrong in exactly the same way — a fault that appears
+in the control as well as the experiment is in the instrument. The figures above
+are from the corrected run.
+
+**What this costs.** `threads`' own suite is intermittently red in one of its
+four configurations — 2 of 9 runs compiled with carriers — because one test had
+a pool job that built Strings. That job now does arithmetic instead, which is
+all that test ever needed; this entry is where the allocation case is recorded,
+and the suite does not pretend to cover it. The reproduction is not in the
+repository because it needs a compiled binary and the harness runs interpreted.
+
+**Why this matters more than its size suggests.** Carriers exist for
+computation, and `prism`'s stated use is meshing and world-loading — building
+data. Almost nothing a carrier is for avoids allocating.
+
 ### L-7 — a declared return type launders an untyped value past the check that refuses it
 
 **Status:** open, re-measured and **RE-SCOPED 2026-12-12 on 0.6.0**, all three
