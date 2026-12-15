@@ -115,9 +115,36 @@ alone emits eleven of these statics.
 
 ### L-16 — `alg_carrier_call` touches the handoff table without its lock
 
-**Status:** open, found 2026-12-15 on the tapped **0.8.4** under
-ThreadSanitizer, still present in staged `v0.8.5-dev.2` and **deliberately not
-fixed there**.
+**Status:** open until a release carries it. **Fixed in staged
+`v0.8.5-dev.3`, commit `334dd13`, and verified here** by the instrument that
+found it. Found 2026-12-15 on the tapped **0.8.4** under ThreadSanitizer.
+
+| `carriers.sh` with `TSAN=1`, carriers on | races |
+| --- | --- |
+| tapped 0.8.4 — **the red control** | **10**, and the script fails |
+| staged dev.3, four runs | **0**, **0**, **0**, **0** |
+| tapped 0.8.4, carriers **off** — the other control | **0** |
+
+⚠️ **The script's zero means something only because its ten does.** It is new
+today, and a race gate that has never reported a race is a green that cannot
+fail; run against a release known to race it reports ten and refuses, so its
+silence on dev.3 is a reading. The carriers-off row is the second control: the
+same build without the switch reports nothing, which is what puts every one of
+the ten on the carriers. Four runs rather than one because a sanitizer reports
+only interleavings that happened.
+
+The full series across the three builds, by which reports went away rather than
+by how many:
+
+| races naming | 0.8.4 | dev.2 | dev.3 |
+| --- | --- | --- | --- |
+| the generated statics, **L-15** | 4 | **0** | 0 |
+| the handoff table, **L-16** | 7 | 5 | **0** |
+
+The core's repair copies the work out under the lock and leaves the slot live,
+because the machine's entry asks for the work by the same handle, then releases
+it after; the lock is a leaf, taken while holding no other. Their measurement:
+six races before, none after, over 566,105 handoffs.
 
 Seven of the eleven races in this library's first sanitizer run named
 `alg_handoff` against `alg_carrier_call`. ⚠️ **The asymmetry is the readable
