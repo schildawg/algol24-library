@@ -460,6 +460,18 @@ declaration to fit what libm happens to offer. `Trunc` is the worked case: libm'
   guarded**: three places here called `alg_carrier_leave` on whatever `enter`
   answered, which on a refusal gives back a slot that was never taken.
   **So: read `algol.h` for a runtime signature rather than writing one down.**
+  ⚠️ **AND "NOTHING FOR THE CORE TO CHANGE" WAS TOO GENEROUS, WHICH THEY SAID
+  RATHER THAN THIS FILE.** The header was right and hand-writing from a
+  description was the fault — but 0.8.3 is what turned a **harmless** mismatch
+  into a live one, a wrong width having been indistinguishable from a right one
+  for as long as `enter` never answered a negative. That is the same reasoning
+  the core applied when they declined to put a third value in
+  `alg_carrier_runnable` — *a new value plants a bug in every caller already
+  written* — not applied to `enter` one function along. Their action: `algol.h`
+  now states the widths beside the declarations, that `-2` zero-extends to
+  4294967294, that a `>= 0` test therefore passes, and that **the header is the
+  authority over any description of it**. It ships with the release after 0.8.3,
+  so until then the widths above are this file's record of them.
 - ⚠️ **A RAISE BETWEEN AN ENTER AND A LEAVE LOSES THE LEAVE, AND A LOST LEAVE
   STOPS THE WORLD — MEASURED HERE, NOT INFERRED.** A scratch carrier that
   registers and then returns *without* leaving, which is what any raise between
