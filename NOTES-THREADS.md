@@ -2085,6 +2085,113 @@ is mandatory for its author too — and that is the argument for the probe helpe
 being one shape copied per file rather than a rule each of thirteen sites
 remembers.
 
+### v0.8.0 is installed, the concurrent half runs, and three details of the contract are not what was briefed
+
+Measured 2026-12-14 against the installed 0.8.0 kegs, both processors and
+compiled. ⚠️ **0.7.7 is gone from the Cellar**, so every 0.7.7 figure above is
+now unconfirmable either way — the shelf-life rule, applied to this file's own
+measurements rather than to a formula's contents.
+
+**What was asked for is in, and it answers.** `alg_carrier_runnable (handle)`
+is the predicate, read before the call:
+
+| | `Handoff` | `runnable` on a fresh handle | `alg_carrier_call` |
+| --- | --- | --- | --- |
+| `algc` | `1`, `2`, distinct | **0** | raises `A carrier can run only compiled work; compile the program.` |
+| `algvm` | `1`, `2`, distinct | **1** | `0`, and the work ran |
+| compiled | `1`, `2`, distinct | **1** | `0`, and the work ran |
+
+⚠️ **AND A REAL SECOND CARRIER RUNS GUEST WORK, WHICH IS THE WHOLE POINT OF
+LEVEL 3 AND IS NOW MEASURED RATHER THAN PROMISED.** A scratch shim creates a
+`pthread`, the thread calls `alg_carrier_enter` and gets slot **1**, calls
+`alg_carrier_call` on a handle parked by main, and leaves — reaching all three
+waypoints — while main waits in a declared blocking span on `pthread_join`. The
+work assigned a guest global and built a String, and main read **both** back
+afterwards. Under `algvm`. The same program under `algc` dies on the named
+refusal, as designed.
+
+⚠️ **AND THE PARKING HALF NEEDS NO `-DALG_CARRIERS` AT ALL.** Compiled twice
+from one source: without the switch, `Handoff` answers a handle, `runnable`
+answers **1**, and `alg_carrier_call` **runs the work** — on the calling thread,
+which is the only carrier there is. Only `alg_carrier_enter` needs the switch,
+and it raises when it is missing. So the asymmetry `CLAUDE.md` already records
+for `alg_carrier_blocking` extends further than expected: three of the five
+names are safe in any build, and the shim's conditional problem shrinks to the
+one call that starts a thread.
+
+### ⚠️ A RAISE OUT OF HANDED-OFF WORK DOES NOT ANSWER `2` — IT UNWINDS THROUGH THE C FRAME
+
+The briefed contract is "`0` returned, `2` raised". ⚠️ **`2` was never
+observed, and the reason is that there is nothing left to observe it with.**
+Measured with counters either side of the call in the shim, work that does
+`raise 'boom'`:
+
+| | |
+| --- | --- |
+| entered the C wrapper | **1** |
+| left the C wrapper | **0** |
+| status the wrapper recorded | the sentinel, untouched |
+| where the value arrived | the guest `try` **around the foreign call**, as `boom`; a raised instance arrives with its `ClassName` intact |
+
+So the raise is an ordinary guest raise that passes straight **through** the
+foreign frame. The status code is correct about returning and unreachable about
+raising.
+
+⚠️ **THAT IS A HANG WAITING FOR THE OBVIOUS CARRIER LOOP, AND IT ARRIVES BY A
+DIFFERENT DOOR FROM THE ONE THIS FILE HAS BEEN WATCHING.** A carrier body
+written the natural way —
+
+```
+which = alg_carrier_enter ();
+alg_carrier_call (handle);
+alg_carrier_leave (which);
+```
+
+— **loses its `leave`** whenever the work raises. The carrier stays on the
+roster, and the next collection waits on a thread that will never answer: no
+diagnostic, no exit code, no partial output, which is this file's own
+description of the blocking hang. The core's assurance that a blocking span is
+left on every way out, a raise included, is about `AlgFrame` and the blocking
+depth — **registration is a different stack** and nothing measured here says it
+unwinds.
+
+⚠️ **The defence is entirely this library's and needs nothing from the core**,
+which is worth saying before it reads as a blocker: `Handoff` parks *what it is
+given*, so what gets parked is not a consumer's body but a wrapper of this
+library's whose whole content is a `try` around it. A raise then never reaches
+the boundary, the status code never has to carry one, and the carrier's `leave`
+is reached because nothing unwinds past it. **Park a catcher, not a body** is
+the rule, and it belongs in the loop rather than in a doc comment.
+
+### ⚠️ A HANDLE IS SINGLE-USE, THERE IS NO DISCARD, AND `runnable` CONFLATES TWO ZEROES
+
+Three properties measured together, none of them briefed, all of them the
+queue's business:
+
+| | |
+| --- | --- |
+| before the call | `runnable` **1** |
+| after the call | `runnable` **0** |
+| calling again | raises `That handle names no handed-off work.` |
+
+So the park table releases an entry when it runs, which is right — a handle
+cannot be run twice and cannot be double-queued. ⚠️ **But there is no
+`alg_carrier_discard`**, checked by symbol on both 0.8.0 binaries, so a handle
+parked and never called is a **permanent entry in a collector root**. That is
+every handle on the tree walker, where nothing can ever run one — a test that
+parks in order to ask `runnable` and then skips has leaked by construction.
+Small, bounded by how many a program parks, and not nothing.
+
+⚠️ **AND THE TWO ZEROES ARE NOT THE SAME ZERO.** `runnable` answers 0 for
+*spent* and 0 for *this processor refuses*, and a caller cannot tell them apart.
+For the skip test that is harmless, because the question is asked on a fresh
+handle and 0 can only mean the processor. **For a dispatcher it is not**: a
+queue that consults `runnable` before handing work out would read a refusing
+processor as an empty queue and drop the work silently, reporting success — the
+shape this library has twice been fooled by. So the queue must decide
+whether carrier work is possible **once, at start-up, on a handle it owns**, and
+never re-derive it per item.
+
 ## Appendix: how this was gathered
 
 Line references were read from this repository on 2026-12-12 and the static
