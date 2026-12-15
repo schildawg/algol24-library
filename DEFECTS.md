@@ -16,8 +16,54 @@ Three kinds of thing, and the distinction matters:
 
 ### L-13 — a pure computation answers differently on concurrent carriers, when it allocates
 
-**Status:** open, found 2026-12-14 on 0.8.1, compiled with `-DALG_CARRIERS`;
-the bytecode machine faults outright under the same load.
+**Status:** open here, **found and fixed in the core 2026-12-15, not yet in a
+release**, so nothing below is verified against an installed keg. Found on 0.8.1
+compiled with `-DALG_CARRIERS`; the bytecode machine faults outright under the
+same load.
+
+⚠️ **THE CAUSE, WHICH IS THE CORE'S ACCOUNT OF THEIR OWN SOURCE AND NOT A
+MEASUREMENT FROM HERE.** `as_text` renders an Integer into one of **four
+rotating scratch buffers** rather than allocating, and the main execution's set
+was **one static array** that every carrier took, each carrier's execution
+beginning with a null pointer. So two carriers rendering at once wrote into the
+same buffer: `Str (I)` came back holding digits another carrier had just put
+there, `'pool ' + Str (I)` was a different **length**, and a sum of lengths
+disagreed with itself — in both directions, a replacement being shorter or
+longer than what it replaced.
+
+⚠️ **It accounts for all four measurements without explaining any of them
+away**, which is the test this entry should be read against:
+
+| measured here | what the cause says |
+| --- | --- |
+| wrong at every interval **including 0** | a plain race on a static, nothing to do with collection |
+| **0 at one carrier**, 1, 4, 7 at two, three, four | four buffers, so collisions rise with carriers |
+| pure arithmetic **0 of 960** across 8 carriers | nothing renders |
+| the core's three approximations clean | `S := S + 'x'` never calls `Str` |
+
+The gradient is the part the core says they would not have predicted, and 1, 4
+and 7 is what a four-slot rotation gives. ⚠️ **What pointed at the renderer was
+the transient-versus-growing-buffer difference**, not any of the sweeps on their
+own — the sweeps ruled things out, and that one sentence said where to look.
+
+**Two siblings came out of sweeping for the same family**, also the core's
+account, also unreleased: the **literal intern table** is unguarded and
+reallocs, so two carriers meeting a literal neither has interned yet can have
+one grow the array while the other reads it — a use-after-free rather than a
+wrong answer, and a torn insertion can answer a String pointing at nothing; and
+the **built-in value table** appended without a lock, so one name can be
+appended twice, which makes `Length = Length` **false**, those comparing by
+identity.
+
+⚠️ **THIS LIBRARY'S SUITE SITS ONE STEP FROM THE FIRST SIBLING, CHECKED RATHER
+THAN ASSUMED.** The core said nothing here renders on a carrier, which is true —
+the only carrier-run body touching text is `CarrierBody`, and it concatenates
+two **literals** with no `Str` in it. But literals are the intern table's own
+case, and that body does run on a carrier. It is safe only because it goes
+through `CarrierStart`, where exactly one carrier runs while the main execution
+waits in the join. Submitting that same body to the **pool** would contend, and
+the window is a literal's first encounter — the shape that survives testing and
+then fails when several carriers start at once.
 
 A method that builds a String per iteration and sums the lengths answers a
 **different total each time it is called**, when several carriers are running
