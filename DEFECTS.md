@@ -16,8 +16,46 @@ Three kinds of thing, and the distinction matters:
 
 ### L-15 — the C back end holds short-circuit operands in file-scope statics, which two carriers race
 
-**Status:** open, found 2026-12-15 on the tapped **0.8.4**, compiled with
-`-DALG_CARRIERS`, under ThreadSanitizer. ⚠️ **Read from the EMITTED C, which is
+**Status:** ⚠️ **CONFIRMED BY THE CORE FROM THEIR OWN SOURCE AND FIXED IN A
+STAGED BUILD** — `v0.8.5-dev.2`, commit `2b69205`, verified here. Open until a
+release carries it. Found 2026-12-15 on the tapped **0.8.4**, compiled with
+`-DALG_CARRIERS`, under ThreadSanitizer.
+
+⚠️ **IT IS A WRONG ANSWER AND NOT MERELY A REPORTABLE RACE, WHICH IS THE CORE'S
+MEASUREMENT RATHER THAN THIS FILE'S.** They drove the real emitted expression
+from two carriers rather than trusting the warning, and
+`100 < 10 and 1 < 10` answered **true**:
+
+| rounds | times the short-circuiting side answered `true` |
+| --- | --- |
+| 80,243,902 | **226** |
+| 79,569,155 | **108** |
+| 79,444,459 | **94** |
+
+Only the short-circuiting side can be wrong, being the only path that reads the
+slot for its answer. The emitter's own doc said *"each occurrence gets its own
+slot, so nesting cannot make two share one"* — true about nesting and silent
+about threads, which is this file's recurring shape: a comment correct when
+written and never re-read against what changed.
+
+⚠️ **AND THE FIRST FIX COST 60%, WHICH IS WHY THE SHAPE OF ONE MATTERS.** One
+thread-local per occurrence took their self-compile from 4.47–4.56 s to
+**7.08–7.10**, because a thread-local costs a descriptor lookup and a function
+with six short-circuits paid six. What shipped is one per-carrier **array** per
+file — one lookup the C compiler hoists — measured 4.40–4.61, the band before
+the fix. The eleven `or_0`–`or_10` below are now `or_slots[11]`.
+
+**Verified here against the staged build**, by the same instrument that found
+it, which is the discrimination rather than a bare green:
+
+| ThreadSanitizer races naming | tapped 0.8.4 | staged dev.2 |
+| --- | --- | --- |
+| `m_cellclaimer_run_0` / `m_literaljob_run_0` — the generated statics | **4** | **0** |
+| `alg_handoff` / `alg_carrier_call` — the handoff table, **L-16** | 7 | 5 |
+| total | 11 | 5 |
+
+and the emitted C now declares `static ALG_PER_CARRIER Value or_slots[11];` with
+**zero** of the old per-occurrence statics. ⚠️ **Read from the EMITTED C, which is
 an artifact in this repository's own build directory rather than the compiler's
 sources** — so the mechanism below is measured here and is not an inference
 about the runtime's insides.
@@ -74,6 +112,38 @@ operators. Any guest code reaching a carrier may use one, so this is not
 specific to a test fixture; it is specific to **compiled code running on more
 than one carrier**, which is exactly what level 3 exists for. `threads.a24`
 alone emits eleven of these statics.
+
+### L-16 — `alg_carrier_call` touches the handoff table without its lock
+
+**Status:** open, found 2026-12-15 on the tapped **0.8.4** under
+ThreadSanitizer, still present in staged `v0.8.5-dev.2` and **deliberately not
+fixed there**.
+
+Seven of the eleven races in this library's first sanitizer run named
+`alg_handoff` against `alg_carrier_call`. ⚠️ **The asymmetry is the readable
+part**: the main thread's side reports `(mutexes: write M0)` and the carrier's
+side reports none.
+
+The core confirmed it from their source rather than from this report, and
+corrected a claim of theirs in doing so — they had said the carrier paths were
+TSan-clean at 0.8.4, where what they had exercised was enter, leave, the churn
+and collection, **not the handoff path**. `alg_carrier_call` reads the live flag,
+reads the work and clears the flag at four sites with no `handoff_enter()`,
+where `alg_handoff` and `handoff_forget` both take it.
+
+⚠️ **Why it is not fixed yet, which is worth recording because the obvious
+repair is wrong.** Claiming the slot under the lock and releasing before running
+the work is the shape that suggests itself, and their own note records that
+freeing it first made the machine's entry answer
+`That handle names no handed-off work` — because that entry asks for the work by
+the same handle. So the claim and the lifetime have to be untangled rather than a
+lock dropped around the existing shape. `v0.8.5-dev.2`'s MANIFEST says so under
+*what is not fixed here*.
+
+**This library is not blocked on it.** `Offload` parks a handle on the calling
+execution and the pool's workers call it; nothing here holds a handle across
+anything, and the race is between the park and the call rather than inside
+either.
 
 ### L-14 — `alg_carrier_leave` does not give the slot back, so a program may register about 64 carriers ever
 
