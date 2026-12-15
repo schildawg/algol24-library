@@ -59,146 +59,43 @@ silently. Nothing about the fault is worked around: a program that starts a pool
 once, which is what a pool is for, will not meet it until it has started about
 64 carriers over its lifetime.
 
+⚠️ **THE CAP IS CONFIRMED BY ARITHMETIC ON A SECOND PROGRAM, WHICH IS WHAT
+TURNED IT FROM A SLOT NUMBER INTO A COUNT.** L-13's narrowing program — 20
+rounds, each starting **8** carriers and submitting **16** jobs — re-run on
+0.8.3 under the machine:
+
+| | |
+| --- | --- |
+| run 1 | **faults**, exit 70 |
+| runs 2 and 3 | **192 wrong of 320**, identically, in *both* columns |
+
+192 is not a race: it is the same figure twice in a row and the same figure for
+the arithmetic column as for the text one, because a job that never runs leaves
+both answers at zero. **320 − 192 = 128 jobs ran, which is 8 rounds of 16**, and
+8 rounds of 8 carriers is **64 registrations**. So the roster is spent after 64
+and every later round's workers take a refused `enter` and return having run
+nothing.
+
+⚠️ **AND THAT SAME PROGRAM RAN ALL 320 JOBS ON 0.8.2**, which is this entry's
+one piece of evidence that the behaviour *changed*: three runs there reported
+`integer wrong 0` of 960, and 320 jobs through 20 rounds needs **160** successful
+registrations. ⚠️ **It is an inference and not a measurement** — the 0.8.2 keg is
+uninstalled and no bottle is cached, so the control cannot be re-run, and this
+entry does not claim 0.8.3 introduced the leak. What it claims is that a program
+which registered 160 carriers one release ago stops at about 64 now.
+
+⚠️ **The fault in run 1 is a SECOND symptom and is not explained by the cap.**
+Exhausting the roster should answer a refusal, which this library's shim handles
+by running nothing; `Uncaught: The program faulted.` is something else, it
+appeared once in three runs, and it is recorded here unexplained rather than
+folded into the count.
+
 **Why it matters beyond a test suite.** A long-running program that offloads in
 phases — a world loader that starts carriers for a level and stops them between
 levels, which is `prism`'s shape — reaches 64 in its seventh level and then
 silently stops getting carriers, because `Offload` falls back to running the
 body on the calling execution. Correct, and a sixth of the speed, with nothing
 said.
-
-### L-13 — a pure computation answers differently on concurrent carriers, when it allocates
-
-**Status:** open here, **found and fixed in the core 2026-12-15, not yet in a
-release**, so nothing below is verified against an installed keg. Found on 0.8.1
-compiled with `-DALG_CARRIERS`; the bytecode machine faults outright under the
-same load.
-
-⚠️ **THE CAUSE, WHICH IS THE CORE'S ACCOUNT OF THEIR OWN SOURCE AND NOT A
-MEASUREMENT FROM HERE.** `as_text` renders an Integer into one of **four
-rotating scratch buffers** rather than allocating, and the main execution's set
-was **one static array** that every carrier took, each carrier's execution
-beginning with a null pointer. So two carriers rendering at once wrote into the
-same buffer: `Str (I)` came back holding digits another carrier had just put
-there, `'pool ' + Str (I)` was a different **length**, and a sum of lengths
-disagreed with itself — in both directions, a replacement being shorter or
-longer than what it replaced.
-
-⚠️ **It accounts for all four measurements without explaining any of them
-away**, which is the test this entry should be read against:
-
-| measured here | what the cause says |
-| --- | --- |
-| wrong at every interval **including 0** | a plain race on a static, nothing to do with collection |
-| **0 at one carrier**, 1, 4, 7 at two, three, four | four buffers, so collisions rise with carriers |
-| pure arithmetic **0 of 960** across 8 carriers | nothing renders |
-| the core's three approximations clean | `S := S + 'x'` never calls `Str` |
-
-The gradient is the part the core says they would not have predicted, and 1, 4
-and 7 is what a four-slot rotation gives. ⚠️ **What pointed at the renderer was
-the transient-versus-growing-buffer difference**, not any of the sweeps on their
-own — the sweeps ruled things out, and that one sentence said where to look.
-
-**Two siblings came out of sweeping for the same family**, also the core's
-account, also unreleased: the **literal intern table** is unguarded and
-reallocs, so two carriers meeting a literal neither has interned yet can have
-one grow the array while the other reads it — a use-after-free rather than a
-wrong answer, and a torn insertion can answer a String pointing at nothing; and
-the **built-in value table** appended without a lock, so one name can be
-appended twice, which makes `Length = Length` **false**, those comparing by
-identity.
-
-⚠️ **THIS LIBRARY'S SUITE SITS ONE STEP FROM THE FIRST SIBLING, CHECKED RATHER
-THAN ASSUMED.** The core said nothing here renders on a carrier, which is true —
-the only carrier-run body touching text is `CarrierBody`, and it concatenates
-two **literals** with no `Str` in it. But literals are the intern table's own
-case, and that body does run on a carrier. It is safe only because it goes
-through `CarrierStart`, where exactly one carrier runs while the main execution
-waits in the join. Submitting that same body to the **pool** would contend, and
-the window is a literal's first encounter — the shape that survives testing and
-then fails when several carriers start at once.
-
-A method that builds a String per iteration and sums the lengths answers a
-**different total each time it is called**, when several carriers are running
-guest work at once. The same method on one carrier is exact over the same
-number of runs.
-
-⚠️ **Each job disagrees with ITSELF, which is what rules out the measuring
-program.** The reduction has one class whose `Run` calls its own `Total ()`
-twice and stores both answers in its own fields. Nothing is shared with any
-other job, nothing is accumulated across them, and the pool hands each handle to
-exactly one carrier — a second call on a spent handle would raise, and the
-status counter for raised work reads 0 throughout.
-
-```
-  disagreed: first 1494 second 1492
-  disagreed: first 1493 second 1492
-  disagreed: first 1490 second 1492
-  disagreed: first 1492 second 1491
-  ...
-jobs 320  wrong 14
-```
-
-⚠️ **The deviation goes BOTH WAYS** — 1490 and 1491 below the true 1492, 1493
-and 1494 above it — so it is not characters being lost. A `String`'s length is
-coming back wrong.
-
-**Narrowed to allocation, with the single-carrier control first.** One class,
-two sums per job: one that allocates nothing and one that builds a String a
-step.
-
-| | integer sum wrong | String sum wrong |
-| --- | --- | --- |
-| 8 carriers, three runs of 320 jobs | **0 of 960** | **4**, then **13**, then **8**, of 320 each |
-| 1 carrier, 320 jobs | **0** | **0** |
-
-So arithmetic across carriers is clean and **allocation is not**, and more than
-one carrier is required to see it.
-
-⚠️ **AND THE FIRST VERSION OF THIS MEASUREMENT REPORTED "integer wrong 320",
-WHICH WAS A WRONG CONSTANT AND NOT A FAULT.** The expected figure had been
-written by hand as 60000 where the sum is 60100. The single-carrier control is
-what exposed it, by being wrong in exactly the same way — a fault that appears
-in the control as well as the experiment is in the instrument. The figures above
-are from the corrected run.
-
-**The collector is innocent, which is the first thing to know.** Swept on 0.8.2,
-compiled with carriers, 8 carriers and 320 jobs a run:
-
-| `ALG_COLLECT_EVERY` | unset | 0 | 1 | 50 | 200 |
-| --- | --- | --- | --- | --- | --- |
-| wrong of 320 | 8 | **6** | 11 | 7 | 8 |
-
-Every point reproduces and **0 reproduces as readily as 1**, so it is not the
-collection rate and not collection at all. That is the sweep L-11's lesson calls
-for, run before any mechanism was guessed at.
-
-**Two carriers are enough, and the rate rises with contention.** Same program,
-same build, carrier count varied:
-
-| carriers | 1 | 2 | 3 | 4 | 8 |
-| --- | --- | --- | --- | --- | --- |
-| wrong of 320 | **0** | **1** | 4 | 7 | 6–11 |
-
-So it needs more than one carrier and nothing more exotic than two.
-
-⚠️ **AND WHAT DISTINGUISHES THIS FROM A SHAPE THAT DOES NOT REPRODUCE IS THE
-KIND OF ALLOCATION.** The core built three approximations and all three were
-clean; theirs grows **one** String — `S := S + 'x'` — where this one makes a
-**fresh transient per step** and drops it, roughly 400 short-lived allocations a
-call, all immediately garbage. A growing buffer and the reuse of freed small
-blocks are different paths. The core's own arithmetic is what exposed the gap:
-1492 is not triangular at any n, because nothing here accumulates.
-
-**What this costs.** `threads`' own suite is intermittently red in one of its
-four configurations — 2 of 9 runs compiled with carriers — because one test had
-a pool job that built Strings. That job now does arithmetic instead, which is
-all that test ever needed; this entry is where the allocation case is recorded,
-and the suite does not pretend to cover it. The reproduction is not in the
-repository because it needs a compiled binary and the harness runs interpreted.
-
-**Why this matters more than its size suggests.** Carriers exist for
-computation, and `prism`'s stated use is meshing and world-loading — building
-data. Almost nothing a carrier is for avoids allocating.
 
 ### L-7 — a declared return type launders an untyped value past the check that refuses it
 
@@ -355,6 +252,153 @@ following lines to the wrong routine. It reported `graph.a24:1660` against
 counts were right; the enclosing-subprogram names were not.
 
 ## Closed
+
+### L-13 — a pure computation answers differently on concurrent carriers, when it allocates
+
+**Status:** ⚠️ **CLOSED in 0.8.3, and verified here on the instruments that
+produced the red** — which is the confirmation rule a schedule-sensitive defect
+owes, and the rule this project learned by watching 0.7.3 report L-11 closed on
+the one measurement that could not see what was left.
+
+| 0.8.3, 320 jobs | `ALG_COLLECT_EVERY` unset / 0 / 1 / 200 | **0 wrong** at every point |
+| --- | --- | --- |
+| by carrier count | 1 / 2 / 4 | **0 wrong** at every point |
+
+The same two sweeps read 8/6/11/8 and 0/1/4/7 on 0.8.2, so the instrument has
+been seen red on the previous release and green on this one. ⚠️ **One sitting,
+and the 0.8.2 keg is gone**, so it cannot be re-reddened here — a point's verdict
+proved deterministic within a sitting and not between sittings, so read this as
+one sitting's evidence rather than two.
+
+Found on 0.8.1 compiled with `-DALG_CARRIERS`; the bytecode machine faulted
+outright under the same load.
+
+⚠️ **THE CAUSE, WHICH IS THE CORE'S ACCOUNT OF THEIR OWN SOURCE AND NOT A
+MEASUREMENT FROM HERE.** `as_text` renders an Integer into one of **four
+rotating scratch buffers** rather than allocating, and the main execution's set
+was **one static array** that every carrier took, each carrier's execution
+beginning with a null pointer. So two carriers rendering at once wrote into the
+same buffer: `Str (I)` came back holding digits another carrier had just put
+there, `'pool ' + Str (I)` was a different **length**, and a sum of lengths
+disagreed with itself — in both directions, a replacement being shorter or
+longer than what it replaced.
+
+⚠️ **It accounts for all four measurements without explaining any of them
+away**, which is the test this entry should be read against:
+
+| measured here | what the cause says |
+| --- | --- |
+| wrong at every interval **including 0** | a plain race on a static, nothing to do with collection |
+| **0 at one carrier**, 1, 4, 7 at two, three, four | four buffers, so collisions rise with carriers |
+| pure arithmetic **0 of 960** across 8 carriers | nothing renders |
+| the core's three approximations clean | `S := S + 'x'` never calls `Str` |
+
+The gradient is the part the core says they would not have predicted, and 1, 4
+and 7 is what a four-slot rotation gives. ⚠️ **What pointed at the renderer was
+the transient-versus-growing-buffer difference**, not any of the sweeps on their
+own — the sweeps ruled things out, and that one sentence said where to look.
+
+**Two siblings came out of sweeping for the same family**, also the core's
+account, also unreleased: the **literal intern table** is unguarded and
+reallocs, so two carriers meeting a literal neither has interned yet can have
+one grow the array while the other reads it — a use-after-free rather than a
+wrong answer, and a torn insertion can answer a String pointing at nothing; and
+the **built-in value table** appended without a lock, so one name can be
+appended twice, which makes `Length = Length` **false**, those comparing by
+identity.
+
+⚠️ **THIS LIBRARY'S SUITE SITS ONE STEP FROM THE FIRST SIBLING, CHECKED RATHER
+THAN ASSUMED.** The core said nothing here renders on a carrier, which is true —
+the only carrier-run body touching text is `CarrierBody`, and it concatenates
+two **literals** with no `Str` in it. But literals are the intern table's own
+case, and that body does run on a carrier. It is safe only because it goes
+through `CarrierStart`, where exactly one carrier runs while the main execution
+waits in the join. Submitting that same body to the **pool** would contend, and
+the window is a literal's first encounter — the shape that survives testing and
+then fails when several carriers start at once.
+
+A method that builds a String per iteration and sums the lengths answers a
+**different total each time it is called**, when several carriers are running
+guest work at once. The same method on one carrier is exact over the same
+number of runs.
+
+⚠️ **Each job disagrees with ITSELF, which is what rules out the measuring
+program.** The reduction has one class whose `Run` calls its own `Total ()`
+twice and stores both answers in its own fields. Nothing is shared with any
+other job, nothing is accumulated across them, and the pool hands each handle to
+exactly one carrier — a second call on a spent handle would raise, and the
+status counter for raised work reads 0 throughout.
+
+```
+  disagreed: first 1494 second 1492
+  disagreed: first 1493 second 1492
+  disagreed: first 1490 second 1492
+  disagreed: first 1492 second 1491
+  ...
+jobs 320  wrong 14
+```
+
+⚠️ **The deviation goes BOTH WAYS** — 1490 and 1491 below the true 1492, 1493
+and 1494 above it — so it is not characters being lost. A `String`'s length is
+coming back wrong.
+
+**Narrowed to allocation, with the single-carrier control first.** One class,
+two sums per job: one that allocates nothing and one that builds a String a
+step.
+
+| | integer sum wrong | String sum wrong |
+| --- | --- | --- |
+| 8 carriers, three runs of 320 jobs | **0 of 960** | **4**, then **13**, then **8**, of 320 each |
+| 1 carrier, 320 jobs | **0** | **0** |
+
+So arithmetic across carriers is clean and **allocation is not**, and more than
+one carrier is required to see it.
+
+⚠️ **AND THE FIRST VERSION OF THIS MEASUREMENT REPORTED "integer wrong 320",
+WHICH WAS A WRONG CONSTANT AND NOT A FAULT.** The expected figure had been
+written by hand as 60000 where the sum is 60100. The single-carrier control is
+what exposed it, by being wrong in exactly the same way — a fault that appears
+in the control as well as the experiment is in the instrument. The figures above
+are from the corrected run.
+
+**The collector is innocent, which is the first thing to know.** Swept on 0.8.2,
+compiled with carriers, 8 carriers and 320 jobs a run:
+
+| `ALG_COLLECT_EVERY` | unset | 0 | 1 | 50 | 200 |
+| --- | --- | --- | --- | --- | --- |
+| wrong of 320 | 8 | **6** | 11 | 7 | 8 |
+
+Every point reproduces and **0 reproduces as readily as 1**, so it is not the
+collection rate and not collection at all. That is the sweep L-11's lesson calls
+for, run before any mechanism was guessed at.
+
+**Two carriers are enough, and the rate rises with contention.** Same program,
+same build, carrier count varied:
+
+| carriers | 1 | 2 | 3 | 4 | 8 |
+| --- | --- | --- | --- | --- | --- |
+| wrong of 320 | **0** | **1** | 4 | 7 | 6–11 |
+
+So it needs more than one carrier and nothing more exotic than two.
+
+⚠️ **AND WHAT DISTINGUISHES THIS FROM A SHAPE THAT DOES NOT REPRODUCE IS THE
+KIND OF ALLOCATION.** The core built three approximations and all three were
+clean; theirs grows **one** String — `S := S + 'x'` — where this one makes a
+**fresh transient per step** and drops it, roughly 400 short-lived allocations a
+call, all immediately garbage. A growing buffer and the reuse of freed small
+blocks are different paths. The core's own arithmetic is what exposed the gap:
+1492 is not triangular at any n, because nothing here accumulates.
+
+**What this costs.** `threads`' own suite is intermittently red in one of its
+four configurations — 2 of 9 runs compiled with carriers — because one test had
+a pool job that built Strings. That job now does arithmetic instead, which is
+all that test ever needed; this entry is where the allocation case is recorded,
+and the suite does not pretend to cover it. The reproduction is not in the
+repository because it needs a compiled binary and the harness runs interpreted.
+
+**Why this matters more than its size suggests.** Carriers exist for
+computation, and `prism`'s stated use is meshing and world-loading — building
+data. Almost nothing a carrier is for avoids allocating.
 
 ### L-11 — a dangling coroutine pointer compared by identity, which looked like a collector for three releases
 
