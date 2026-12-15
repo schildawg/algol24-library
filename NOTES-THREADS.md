@@ -711,6 +711,38 @@ failed at `MkDir`.
 
 ---
 
+### Fault 5 — a second wall-clock budget, this one in `REFERENCE.md`, and it fired
+
+Found 2026-12-15 on 0.8.2, in `crt.Delay`'s reference example. The example asks
+for a 150 ms delay and then prints two sanity lines, the second of which is
+`Waited < 1.0`. Under `ALGOL24_PROCESSOR=algvm ./test.sh` it printed **false**,
+so `check-reference.py` reported `127 examples run, 1 wrong` where every earlier
+release had reported 0 — a 150 ms sleep having taken more than a second.
+
+**It does not reproduce, and the delay itself is accurate.** Ten delays in one
+process: 0.153–0.160 s under `algvm`, 0.151–0.160 s under `algc`. Six fresh
+processes each measuring only their first: 0.152–0.161 s on both.
+
+⚠️ **AND THE READING THIS FILE NEARLY RECORDED WAS WRONG.** The in-process run
+showed its **first** iteration at **0.310 s**, double the rest, and that looked
+like a one-time cost on the machine — start-up, the shim load, a first
+collection. The fresh-process measurement refutes it: there is no first-call
+penalty on either processor. **One data point and a plausible mechanism is not a
+finding**, and the mechanism is what made it convincing, which is this file's own
+rule about naming the step from "not X" to "therefore Y".
+
+**So it is transient load and not a defect.** The run that failed came minutes
+after Homebrew had compiled a compiler from source on the same machine. What is
+left is the fault itself, which is Fault 4's exactly: **a wall-clock budget is a
+claim about the machine, and `REFERENCE.md` carries one.** Unlike Fault 4 this
+one is in a *published example*, so a consumer re-running it on a loaded or slow
+machine sees the reference lie to them.
+
+⚠️ **Not changed, and deliberately.** Fault 4 is the user's to scope and this is
+the same question one layer out: whether a reference example may assert a
+duration at all. Removing the line would also remove the only thing proving the
+delay is bounded rather than infinite. Recorded here, where Fault 4 already is.
+
 ### Fault 4 — a wall-clock budget in a test is a claim about the processor's speed
 
 Found 2026-12-13 while verifying 0.7.4, in
@@ -2445,6 +2477,32 @@ suite.
 
 **Four configurations, 47 of 47 each**: interpreted, on the machine, compiled
 with carriers, compiled without.
+
+### 0.8.2 closes the last instance of the shape, and does not move this library's floor
+
+Verified 2026-12-15 on the installed 0.8.2 kegs, through the same counters that
+found the original fault:
+
+| | entered C | left C | status |
+| --- | --- | --- | --- |
+| `algc`, the processor refuses | 1 | **1** | **3** |
+| `algvm`, the work raises | 1 | **1** | **2** |
+
+So `enter` then `call` then `leave` keeps its `leave` on **both** processors now:
+neither a raise out of handed-off work nor a processor's refusal unwinds through
+the foreign frame any more. `3` rather than a negative or a reuse of `2` because
+a caller testing the answer for truth reads any non-zero as "raised", which is
+survivable, where a negative reads as *runnable* to a caller testing `!= 0` —
+this library's own `alg_libthreads_carrier_can_run` being the case that decided
+it.
+
+⚠️ **THE FLOOR STAYS 0.8.1 AND THE REASON IS WORTH STATING, SINCE A NEWER
+RELEASE IS THE TEMPTING ANSWER.** What this library needs is the **leave-side
+deadlock fix**, which is 0.8.1; 0.8.2's status is a diagnostic improvement for
+code that calls on a processor which refuses, and nothing here does — the
+verdict gates on `CarrierHere` and `CarrierCanRun` before any call, and the pool
+is never started where carriers cannot run work. Predicted before the upgrade
+and the suite was unmoved by it: **52 of 52 on both processors**.
 
 ## Appendix: how this was gathered
 
