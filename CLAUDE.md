@@ -461,6 +461,20 @@ declaration to fit what libm happens to offer. `Trunc` is the worked case: libm'
   print what it claims. ⚠️ **A per-item timeout does not bound the run**: 130
   examples at 60 s is over two hours, which is why the control was stopped
   rather than waited out.
+- ⚠️ **AN OFFLOADED BODY MAY USE `Sleep`, `CriticalSection` AND `Gate`, AND MUST
+  NOT USE `Spawn`, `Synchronize` OR `Queue` — MEASURED, AND THE DIFFERENCE IS
+  WHOSE STATE IS TOUCHED.** The waiting verbs ask `Yield ()` only where they are
+  on one of this unit's threads, and a carrier is not, so they **nap**: a
+  `Gate.WaitFor (200)` inside an offloaded body answers False after 0.20 s, an
+  uncontended `CriticalSection.Enter` takes the section, and `Sleep (10)` sleeps.
+  All correct. ⚠️ **The other three reach the scheduler's own module-level
+  collections**, which the main carrier mutates, and two carriers writing one
+  guest collection has no defined meaning — the same class this library measured
+  as twelve additions landing as eleven. ⚠️ **AND THEY APPEAR TO WORK**, which is
+  why this is written down rather than left to be discovered: a thread spawned
+  from a carrier is queued and answers `Finished` False, which is exactly what it
+  would answer if it were fine. Nothing refuses, so the doc comment is the only
+  thing standing between a consumer and a silent corruption.
 - ⚠️ **READ THE DECLARATION THAT ALREADY EXISTS, WHEREVER IT LIVES — THREE
   HAND-WRITTEN SIGNATURES IN ONE DAY IS A HABIT AND NOT A LAPSE.** The rule
   below says to read `algol.h` for a runtime signature, and that was too narrow.

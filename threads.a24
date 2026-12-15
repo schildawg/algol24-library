@@ -999,6 +999,23 @@ end
 /// `random` must not be offloaded: those four keep state that cannot leave one
 /// carrier, and nothing here can check it.
 ///
+/// # Safety
+/// An offloaded body must not call `Spawn`, `Synchronize` or `Queue`, and must
+/// not start a `Thread`. Those reach the scheduler's own queues, which are
+/// module-level collections the main carrier mutates, and two carriers writing
+/// one collection has no defined meaning -- this unit measured twelve
+/// additions to a guest global landing as eleven. The verbs appear to work: a
+/// thread spawned from a carrier is queued and answers `Finished` False, which
+/// is what it would answer anyway, so nothing says no.
+///
+/// `Sleep`, `CriticalSection` and `Gate` are different and are safe to a point.
+/// Their waiting paths ask `Yield ()` only where they are on one of this unit's
+/// threads, and an offloaded body is not, so they nap instead -- measured, a
+/// `Gate.WaitFor (200)` inside a carrier answers False after 0.20 s rather than
+/// giving way to a scheduler that is not there. A section contended between a
+/// carrier and a thread is still a section nothing will release until the main
+/// carrier turns, so it is the sharing that is unwise rather than the call.
+///
 /// Nothing the body raises escapes: it is kept in the Job's `Failure`.
 ///
 /// # Raises
