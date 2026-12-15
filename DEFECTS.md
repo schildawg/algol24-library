@@ -16,8 +16,52 @@ Three kinds of thing, and the distinction matters:
 
 ### L-14 — `alg_carrier_leave` does not give the slot back, so a program may register about 64 carriers ever
 
-**Status:** open, found 2026-12-15 on 0.8.3, measured on the bytecode machine
-and reproducible in twelve lines.
+**Status:** open here. **Fixed in the core and tagged v0.8.4 on 2026-12-15**,
+which is not in the tap yet — so nothing about the fix is verified against an
+installed keg and this entry stays open until it is. Found on 0.8.3, measured on
+the bytecode machine and reproducible in twelve lines.
+
+⚠️ **THE CAUSE, WHICH IS THE CORE'S ACCOUNT OF THEIR OWN SOURCE.** The roster
+**counted registrations where it should have counted occupancy**:
+`alg_carrier_enter` took the next index unconditionally and never looked for a
+slot a carrier had given back, so leaving nulled the record and the slot stayed
+spent. They reproduce this entry's instrument byte for byte — 11, 22, 33, 44,
+55, then -1 — and report 120 registrations ten at a time now reaching a highest
+slot of **3**, and 5,000 reaching **6** with none refused. The cap remains a cap
+and still means what it meant: 80 carriers asking at once get 63 slots and 17
+refusals, and the roster recovers to slot 1 once they leave.
+
+⚠️ **AND THE FACT WAS WRITTEN DOWN TWICE IN THEIR OWN FILE** — that
+`carriers_known` is a high-water mark and not a count, and that `enter` and
+`leave` are its only writers so nothing else puts it back. Both true, both
+written about a different question, and neither ever read as the question this
+entry asked. The same shape as the render scratch's comment under L-13: true
+when written, and never re-read against the thing that changed.
+
+⚠️ **THE FAULT THIS ENTRY RECORDED AS UNEXPLAINED IS THE SAME REPORT, AND THE
+LEAK WAS HIDING IT.** A collection asked whether anyone else was registered and
+skipped the stop when the answer was one — but that question cannot be answered
+at that moment, because a carrier can arrive during the answer. One registering
+while the sweep was already walking the registry had no stop to park on, ran
+beside the collector, and a brand-new object is born unmarked, so the sweep
+freed it under the carrier holding it. ⚠️ **Their probe for it exited 0 against
+0.8.3 because the leak starved the race**: once the roster was spent the program
+stopped making carriers and spent the rest of the run doing nothing. That is why
+it showed here **once in three** rather than always, and it means **fixing L-14
+alone would have made this worse rather than better.** Recording it separately
+was right, and reporting it as unexplained rather than folding it into the count
+is what kept it visible.
+
+⚠️ **TWO MORE CAME OUT OF LOOKING RATHER THAN OUT OF ANY REPORT**, one of them
+introduced by the fix itself: a registry segment recorded the **slot** allowed to
+append to it, which named one thread for a whole run only while slots were never
+reused — reused, two threads write one count and an object is registered twice
+and released twice, seen as a 60-element List answering
+`Index 59 out of range 0..0`. And every stop asked for one parker too few
+wherever the collector is not itself on the roster. ⚠️ **The lesson this library
+should take is the second one's shape**: a fix for a leak made a latent
+assumption live, which is exactly what 0.8.3's `-2` did to this library's own
+hand-written widths.
 
 A carrier slot is allocated monotonically and never reused. Registering and
 leaving in matched pairs still exhausts the roster, after which
@@ -99,8 +143,34 @@ said.
 
 ### L-7 — a declared return type launders an untyped value past the check that refuses it
 
-**Status:** open, re-measured and **RE-SCOPED 2026-12-12 on 0.6.0**, all three
-processors.
+**Status:** open here. **Fixed in the core as a WARNING and tagged v0.8.4**,
+not in the tap yet, so not verified here. Re-measured and **RE-SCOPED
+2026-12-12 on 0.6.0**, all three processors.
+
+⚠️ **IT IS TWO CONTEXTS AND THIS ENTRY ONLY EVER HAD ONE.** A **field** launders
+identically: `H.Count := Untyped ('s')` is taken where
+`var N : Integer := Untyped ('s')` is refused, so two of [VAL-001]'s four written
+assignment contexts adopt what the other two refuse. The core found that by
+writing this entry's own reproduction out in all four, which is a thing this
+entry could have done and did not.
+
+⚠️ **AND IT WARNS RATHER THAN REFUSING BECAUSE OF A MEASUREMENT OVER THIS
+LIBRARY.** The core built the strict version first and ran it across three
+projects: **88 sites, of which 55 are this library's** — `graph` 19, `crt` 13,
+`threads` 10, `file` 7, `reflect` 3, `strings` 2, `sound` 1. Every one of the 88
+is an *untyped expression* rather than a wrong type, a known mismatch having
+always been refused, so refusing would have broken this library and `prism` to
+catch nothing. That version was thrown away.
+
+**So expect 55 warning lines on the next build**, [ERR-010]'s newest, on stderr
+and non-blocking. ⚠️ **Most of them are `Exit this.W * 2`** — a field read
+through `this` is untyped to the checker, so a method returning an expression
+over its own fields warns, and that is the written type genuinely not being
+checked rather than anything wrong with the code. ⚠️ **The remedy costs no
+floor, which is measured here rather than assumed**: `Exit X as Integer`
+compiles and answers correctly on **0.8.3**, so adding the casts would not move
+any row of the floor table. Whether to add 55 of them or carry the lines is
+open.
 
 ⚠️ **THIS ENTRY USED TO SAY "A DECLARED RETURN TYPE IS ENFORCED BY NOTHING"
 AND THAT WAS WRONG.** The core corrected it and the correction was verified
