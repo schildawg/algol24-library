@@ -2266,6 +2266,94 @@ as `nil`, hence falsey, hence a loop that ran no iterations and **reported
 success**. A carrier given work of its own needs its state built on that
 carrier before the work starts.
 
+### ⚠️ 0.8.1 and 0.8.2, and the fault this library put in its own suite
+
+**0.8.1 verified here on the instrument that found the problem.** The same
+counters either side of `alg_carrier_call`:
+
+| | entered C | left C | status |
+| --- | --- | --- | --- |
+| `algvm`, the work raises | 1 | **1** | **2** |
+| `algc`, the processor refuses | 1 | **0** | the sentinel |
+
+So the work's own raise is closed — the cause was a handler reading
+`on E : Any`, which matches nothing [VAL-005] where a bare `on` is the
+catch-all [STM-019] — and ⚠️ **the processor's refusal was still a raise
+through the foreign frame at 0.8.1**, on the processor a first attempt is most
+likely to point a loop at. Reported, and the core closed it in **0.8.2** by
+answering **3**. `alg_handoff_discard` also verified: `before 1, after 0`.
+
+⚠️ **AND A HANDLE-FREE PREDICATE WAS DECLINED FOR A GOOD REASON.** Asked for
+`alg_carrier_carries_work ()` on the ground that *the refusal itself unwinds
+through C, so the only safe way to ask is without calling.* That ground went
+away with 0.8.2: calling is safe, so park-a-`DoNothing`-and-branch-on-3 asks the
+same question with no new name. The core added that a *truly* handle-free
+predicate is not implementable without new language surface — the runtime cannot
+tell the tree walker from a compiled program, **both being compiled programs** —
+so it would have to be a built-in to answer what `call` now answers for free.
+Accepted.
+
+### ⚠️ STARTING A CARRIER SUCCEEDS IN A BUILD THAT HAS NONE, AND THAT IS THIS LIBRARY'S OWN FAULT
+
+The sharpest thing found today, and it was found by compiling the suite rather
+than by reasoning. `CLAUDE.md` already carried the rule — **a shim is built once
+and cannot know whether its consumer wanted carriers** — recorded for
+`alg_carrier_blocking`, which is a silent no-op without the switch. It was never
+applied to `alg_carrier_enter`, which **raises**.
+
+⚠️ **The trap is that `CarrierStart` SUCCEEDS there.** Creating the thread is
+all it does; the thread raises afterwards. So the raise reaches the calling
+execution while that execution is somewhere else entirely, and a guest `try`
+around the start *appears* to catch it.
+
+| | |
+| --- | --- |
+| `threads`' suite, compiled **without** the switch | **faults** partway — `Uncaught: The program faulted.`, exit 70, four tests in |
+| the same suite at the commit **before** this layer | **34 of 34**, exit 0, in the same configuration |
+| a minimal program that catches the same raise, then allocates 50,000 times | survives, exit 0 |
+
+⚠️ **THE CONTROL IS WHAT MAKES IT OURS RATHER THAN THE LANGUAGE'S**, and it is
+also why reducing the case does not find it: the small program survives. Only
+the suite, which keeps running afterwards, shows it. The mechanism — a longjmp
+from the created thread onto the calling thread's stack — is **inference** and
+is written here as such; what is measured is the three rows above.
+
+**The fix needed nothing from the core.** A shim entry that registers the
+**calling** thread and leaves again raises on the thread that caused it, which
+is the ordinary shape of a foreign call that fails, so no thread is ever created
+in a build that has none. `CarriersRunWork` asks that first and exits early.
+
+⚠️ **And the probe does not disturb the main execution's own registration,
+tested with an instrument whose red was already measured.** It answers main's
+existing slot — **0** interpreted, on the machine and compiled alike — and
+200,000 allocations afterwards collect and finish in **0.19 s**, where the
+lost-leave control at the same count hangs until it is killed at 60 s. A probe
+that had taken main off the roster would have hung exactly there.
+
+**After the gate: 41 of 41 in four configurations** — interpreted, on the
+machine, compiled with carriers, and compiled without. The last of those was
+broken by this layer and is now claimed for the first time.
+
+### ⚠️ "CANNOT USE A CARRIER" IS TWO UNRELATED REFUSALS, AND THE FIRST TESTS CONFLATED THEM
+
+| | `alg_carrier_runnable` | a thread can register |
+| --- | --- | --- |
+| the tree walker | **0** — declines handed work | yes |
+| compiled without the switch | **1** — runs it on the calling carrier | **no** |
+| the machine, compiled with the switch | 1 | yes |
+
+The refusing branch of each carrier test asserted `CarrierCanRun` answers 0,
+which is true of the first row and **false of the second** — so those tests
+failed in the compiled no-switch build for a reason that was not the fault under
+test. ⚠️ **That is the same error as reading a red without reading what it
+said**, one layer up: the assertion was about the wrong refusal.
+
+So the unit records **why** — `this build has no carriers`,
+`processor refuses handed work`, `a carrier could not be started`,
+`carriers run work` — and each refusing branch asserts that the recorded reason
+agrees with what the predicate answers independently. That is a check and not a
+tautology: a verdict that set the wrong reason fails it.
+
 ## Appendix: how this was gathered
 
 Line references were read from this repository on 2026-12-12 and the static

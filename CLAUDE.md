@@ -359,8 +359,71 @@ declaration to fit what libm happens to offer. `Trunc` is the worked case: libm'
   shim may declare blocking unconditionally. That matters because the core put
   the main execution on the carrier roster the same day, which brings
   `threads`' own nap into scope for the rule.
-- ⚠️ **A RAISE OUT OF HANDED-OFF WORK UNWINDS THROUGH THE C FRAME, SO PARK A
-  CATCHER AND NEVER A BODY.** `alg_carrier_call` is documented as answering `0`
+- ⚠️ **STARTING A CARRIER SUCCEEDS IN A BUILD THAT HAS NONE, SO THE RAISE
+  ARRIVES ASYNCHRONOUSLY — ASK FROM THE CALLING THREAD FIRST.** `-DALG_CARRIERS`
+  is a *program's* flag and a shim is built once, which this file already
+  records for `alg_carrier_blocking`; the rule was not applied to
+  `alg_carrier_enter`, which **raises** when the switch is absent. The trap is
+  that `alg_libthreads_carrier_start` **succeeds** there — creating the thread is
+  all it does — and the thread raises afterwards, so a guest `try` around the
+  start appears to catch something that is unwinding from a thread this
+  execution is not waiting on. ⚠️ **Measured, and the control is what makes it
+  this library's fault rather than the language's**: `threads`' own suite
+  compiled without the switch **faults partway through** with
+  `Uncaught: The program faulted.` and exit 70, where the same suite at the
+  commit before this layer existed passes **34 of 34** in that configuration. A
+  minimal program that catches the same raise and then allocates 50,000 times
+  survives, which is why this cannot be found by reducing it. **The fix is to
+  ask from the calling thread**: a shim entry that registers the *calling*
+  thread and leaves again raises on the thread that caused it, the ordinary
+  foreign-call shape, so no thread is ever created in a build that has none.
+  ⚠️ **And that probe does not disturb the main execution's own registration** —
+  it answers main's existing slot, **0** on the interpreter, the machine and a
+  compiled program alike, and 200,000 allocations afterwards collect and finish
+  in 0.19 s, where a genuinely lost registration hangs until killed. After the
+  gate, `threads`' suite is **41 of 41 in four configurations**: interpreted,
+  on the machine, compiled with carriers and compiled without.
+- ⚠️ **"CANNOT USE A CARRIER" IS TWO UNRELATED REFUSALS AND A TEST THAT
+  CONFLATES THEM IS WRONG IN ONE CONFIGURATION.** The tree walker declines
+  handed work outright, so `alg_carrier_runnable` answers **0** there; a program
+  compiled without the switch runs handed work perfectly well on its calling
+  carrier and answers **1**, and fails only when a thread is wanted. The first
+  version of these tests asserted `CarrierCanRun` answers 0 in the refusing
+  branch and therefore **failed in the compiled no-switch build for a reason
+  that was not the fault under test**. `threads` now records *why* the verdict
+  came out as it did — `this build has no carriers`, `processor refuses handed
+  work`, `a carrier could not be started`, `carriers run work` — and the
+  refusing branches assert that the recorded reason agrees with what the
+  predicate says independently, which is a check rather than a tautology.
+- ⚠️ **A RAISE BETWEEN AN ENTER AND A LEAVE LOSES THE LEAVE, AND A LOST LEAVE
+  STOPS THE WORLD — MEASURED HERE, NOT INFERRED.** A scratch carrier that
+  registers and then returns *without* leaving, which is what any raise between
+  the two does, against a churn that forces a collection:
+
+  | | the `leave` happens | the `leave` is lost |
+  | --- | --- | --- |
+  | 200,000 allocations | **0.34 s**, exit 0, full output | **killed at 60 s**, exit 142, **stdout empty** |
+
+  The empty stdout is the signature: the `WriteLn` before the stall dies
+  buffered, so the program looks like it never started. ⚠️ **AND THE FIRST
+  ATTEMPT AT THIS TEST WAS A FALSE GREEN, WHICH IS THE PART TO KEEP.** At
+  **60,000** allocations *both* arms completed and the hazard would have been
+  retired wrongly — the churn never crossed the collection threshold, which is
+  this file's own finding that `ALG_COLLECT_EVERY` is inert below the default.
+  **So the admission gate for this measurement is that the pair SEPARATES**; the
+  allocation count at which it does is the only proof a collection happened at
+  all. The core's own reading of their runtime agrees and is stronger than
+  anything measurable from here: `alg_raise` restores the root, hold and
+  blocking depths and nothing else, and `alg_carrier_enter`/`leave` are the only
+  writers of the roster. ⚠️ **The work's OWN raise is a narrower case and is
+  closed in 0.8.1** — `alg_carrier_call` answers `2` instead of letting it
+  through, the handler having read `on E : Any`, which matches nothing
+  [VAL-005] where a bare `on` is the catch-all [STM-019]. That is the core's
+  measurement and **is not verified here**, 0.8.1 not being installed. The
+  catcher stays either way: it keeps the status honest, and it keeps the loop
+  correct against a pre-0.8.1 binary.
+- ⚠️ **A RAISE OUT OF HANDED-OFF WORK UNWINDS THROUGH THE C FRAME ON 0.8.0, SO
+  PARK A CATCHER AND NEVER A BODY.** `alg_carrier_call` is documented as answering `0`
   for returned and `2` for raised, and ⚠️ **the `2` is unreachable**: measured
   on 0.8.0 with counters either side of the call, a `raise` inside the work
   leaves the wrapper **entered 1, left 0**, the status variable untouched at its
@@ -384,6 +447,16 @@ declaration to fit what libm happens to offer. `Trunc` is the worked case: libm'
   *this processor refuses*, so it is safe to ask on a fresh handle and wrong to
   consult per item in a dispatcher, which would read a refusing processor as an
   empty queue and drop work while reporting success.
+  ⚠️ **AND THIS LIBRARY'S OWN WRAPPER NORMALISES THAT ANSWER BY TRUTHINESS,
+  WHICH IS A TRAP IF THE ENCODING EVER GROWS A THIRD VALUE.**
+  `alg_libthreads_carrier_can_run` answers `alg_carrier_runnable (…) != 0 ? 1 :
+  0`, so a `-1` meaning *this processor refuses* would arrive here as **1**,
+  meaning *yes, runnable* — and `CarriersRunWork` would then start a carrier on
+  the tree walker. It is this library's own `and`/`or` hazard wearing C
+  clothing: a truthiness test applied to something that is not a Boolean. The
+  wrapper is written this way deliberately against the encoding as shipped, and
+  **it is the reason to ask for a separate handle-free predicate rather than a
+  third value in this one.**
 - ⚠️ **ONLY `alg_carrier_enter` NEEDS `-DALG_CARRIERS`.** Compiled twice from
   one source on 0.8.0: without the switch `Handoff` answers a handle,
   `alg_carrier_runnable` answers 1 and `alg_carrier_call` **runs the work**, on
@@ -1253,7 +1326,7 @@ it wrong.** `reflect` calls the reflection built-ins and nothing else does, so:
 
 | | needs |
 | --- | --- |
-| a consumer of `threads` | **0.7.0**, and **0.8.0** for anything on a carrier |
+| a consumer of `threads` | **0.7.0**, and **0.8.1** for anything on a carrier |
 | a consumer of `file` or `graph` | **0.6.0** |
 | a consumer of `reflect` | **0.3.1** |
 | any other unit | **0.1.6** |
@@ -1300,7 +1373,7 @@ a line added to their own program's output. Advice, not a floor.
 
 The twelve units other than `reflect` are verified working on **0.2.4**,
 **0.3.0**, **0.3.1**, **0.3.2**, **0.4.1**, **0.6.0**, **0.6.1**, **0.7.0**,
-**0.7.1**, **0.7.2**, **0.7.3**, **0.7.4**, **0.7.7** and **0.8.0**, which is current — 0.3.0 unified
+**0.7.1**, **0.7.2**, **0.7.3**, **0.7.4**, **0.7.7**, **0.8.0** and **0.8.1**, which is current — 0.3.0 unified
 Char and String equality and broke nothing here, because this library had
 worked around the seam at 44 sites rather than being bitten by it a fifth time;
 0.3.1 added reflection; 0.3.2 closed **L-4, L-5 and L-6**, emptying

@@ -245,6 +245,42 @@ static void *alg_carrier_trampoline (void *arg)
 }
 #endif
 
+/* Registers the CALLING thread as a carrier and leaves again, answering the
+ * slot it was given, or -1 where the runtime has no carrier primitives.
+ *
+ * This is the gate that has to come first, and the reason is a hazard this
+ * library created for itself. `alg_carrier_enter` raises in a program compiled
+ * without the carrier switch -- and `alg_libthreads_carrier_start` SUCCEEDS
+ * there, because creating the thread is what it does and the thread raises
+ * afterwards. So the raise arrives on the caller's execution while the caller
+ * is somewhere else entirely, and a guest `try` around the start appears to
+ * catch it while the unwind is really happening from another thread. Measured:
+ * the unit's own suite, compiled without the switch, faults partway through,
+ * where the same suite before this layer existed passed 34 of 34.
+ *
+ * Asked from the calling thread instead, the raise unwinds on the thread that
+ * caused it, which is the ordinary foreign-call shape and is safe. In a build
+ * that has carriers the main execution is already registered, so this answers
+ * its existing slot -- measured as 0 on the interpreter, the machine and a
+ * compiled program alike -- and leaving it does NOT take main off the roster:
+ * 200,000 allocations afterwards collect and finish in 0.19s, where a genuinely
+ * lost registration hangs until it is killed.
+ */
+int64_t alg_libthreads_carrier_here (void)
+{
+    int64_t which;
+
+    if (!alg_carrier_resolve ())
+    {
+        return -1;
+    }
+
+    which = alg_enter_fn ();
+    alg_leave_fn (which);
+
+    return which;
+}
+
 /* Whether a carrier on this processor could run the work at this handle.
  *
  * Answers 1 for yes, 0 for no and -1 where the runtime has no such primitive.

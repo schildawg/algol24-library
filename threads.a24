@@ -71,6 +71,29 @@ end
 
 // ------------------------------------------------------ the OS carrier
 
+/// Registers the calling thread as a carrier and leaves again, answering the
+/// slot it was given, or -1 where the runtime has no carriers.
+///
+/// The gate that has to be asked first, because registering raises in a program
+/// compiled without the carrier switch and starting a carrier succeeds there:
+/// creating the thread is all it does, and the thread raises afterwards, so the
+/// raise reaches the caller's execution while the caller is somewhere else. Put
+/// from the calling thread the same raise unwinds on the thread that caused it,
+/// which is the ordinary shape of a foreign call that fails.
+///
+/// # Safety
+/// Where carriers exist the main execution is already registered, so this
+/// answers its existing slot rather than taking a second one, and leaving does
+/// not remove it from the roster.
+///
+/// # Examples
+/// `Whether A Carrier Can Run Work Is Settled By Running Some`
+///
+/// # Since
+/// 0.8.0
+private function CarrierHere () : Integer;
+    external 'alg_libthreads_carrier_here' in 'libthreadsffi.so';
+
 /// Whether a carrier on this processor can run the work at Handle.
 ///
 /// Answers 1 for yes, 0 for no and -1 where the runtime has no carriers at
@@ -208,6 +231,16 @@ end
 /// Whether this processor runs carrier work, once it has been asked.
 private var Verdict : Any := nil;
 
+/// Why the verdict came out as it did, so that a refusal can be read.
+///
+/// Two unrelated things stop a carrier running work and they are not the same
+/// refusal: a processor may decline handed work outright, which the tree walker
+/// does, or a program may run handed work perfectly well on its calling carrier
+/// and simply be unable to start a thread to run it on, which is a program
+/// compiled without the carrier switch. A green here is unreadable without
+/// saying which was met.
+private var VerdictReason : String := 'not asked';
+
 /// Whether this processor can run work on an OS carrier at all.
 ///
 /// The tree walker refuses by name, keeping one environment per interpreter;
@@ -216,10 +249,16 @@ private var Verdict : Any := nil;
 /// could, so the answer is a measurement.
 ///
 /// The verdict is kept once taken. A handle parked where nothing can ever run
-/// it cannot be given back, the runtime having no discard, so asking twice on a
-/// processor that refuses would leave two parked entries rather than one. Where
-/// the answer is yes nothing is left behind at all, the probe's own handle being
-/// spent by the carrier that ran it.
+/// it is a root that cannot be given back without `alg_handoff_discard`, so
+/// asking twice on a processor that refuses would leave two parked entries
+/// rather than one. Where the answer is yes nothing is left behind at all, the
+/// probe's own handle being spent by the carrier that ran it.
+///
+/// # Safety
+/// Answers False rather than ending the program where the consumer compiled
+/// without the carrier switch. Registering a carrier raises there, from inside
+/// the new thread and into this execution, and the whole point of asking is to
+/// be able to ask safely.
 ///
 /// # Examples
 /// `Whether A Carrier Can Run Work Is Settled By Running Some`
@@ -232,17 +271,38 @@ begin
 
     Verdict := False;
 
+    // First, whether this program can register a carrier at all. A program
+    // compiled without the carrier switch cannot, and asking from this thread
+    // is what makes finding out safe: starting a carrier there SUCCEEDS, the
+    // thread being created before anything raises, so the raise would arrive
+    // here from a thread this execution is not waiting on.
+    VerdictReason := 'this build has no carriers';
+
+    try
+        if CarrierHere () < 0 then Exit False;
+    except
+        on Thrown do Exit False;
+    end
+
+    // Then, whether this processor runs work handed to a carrier. The tree
+    // walker keeps one environment per interpreter and declines.
+    VerdictReason := 'processor refuses handed work';
+
     var Idle := Parcel (DoNothing);
     var Work := Handoff (Idle.Run);
 
     if CarrierCanRun (Work) = 1 then
     begin
+        VerdictReason := 'a carrier could not be started';
+
         var Slot := CarrierStart (Work);
 
         if Slot >= 0 then
         begin
             CarrierJoin (Slot);
             Verdict := Idle.Ran;
+
+            if Verdict then VerdictReason := 'carriers run work';
         end
     end
 
@@ -2188,7 +2248,23 @@ begin
     var Idle := Parcel (DoNothing);
     var Asked := CarrierCanRun (Handoff (Idle.Run));
 
-    if Can then AssertEqual (1, Asked); else AssertEqual (0, Asked);
+    // The predicate and the verdict must agree about the processor, and where
+    // they disagree the reason has to say why. They disagree in exactly one
+    // configuration: a program compiled without the carrier switch runs handed
+    // work on its calling carrier, so the predicate answers 1, and cannot start
+    // a thread to run it on, so the verdict is False.
+    if Can then
+    begin
+        AssertEqual (1, Asked);
+        AssertEqual ('carriers run work', VerdictReason);
+    end
+    else
+    begin
+        if Asked = 0 then
+            AssertEqual ('processor refuses handed work', VerdictReason);
+        else
+            AssertEqual ('this build has no carriers', VerdictReason);
+    end
 end
 
 test 'Work Handed To A Carrier Runs Somewhere Other Than The Main Execution';
@@ -2201,10 +2277,17 @@ begin
 
     if not CarriersRunWork () then
     begin
-        // The tree walker refuses carrier work by name, so what is asserted
-        // here is the refusal itself rather than nothing. Both branches of this
-        // test can be seen red.
-        AssertEqual (0, CarrierCanRun (Work));
+        // The refusal itself is asserted rather than nothing, so both branches
+        // of this test can be seen red -- and WHICH refusal, because there are
+        // two. The tree walker declines handed work outright; a program
+        // compiled without the carrier switch runs it on its calling carrier
+        // and cannot start a thread for it. The recorded reason has to agree
+        // with what the predicate says independently.
+        if CarrierCanRun (Work) = 0 then
+            AssertEqual ('processor refuses handed work', VerdictReason);
+        else
+            AssertEqual ('this build has no carriers', VerdictReason);
+
         AssertEqual (False, P.Ran);
         Exit;
     end
@@ -2232,7 +2315,11 @@ begin
 
     if not CarriersRunWork () then
     begin
-        AssertEqual (0, CarrierCanRun (Work));
+        if CarrierCanRun (Work) = 0 then
+            AssertEqual ('processor refuses handed work', VerdictReason);
+        else
+            AssertEqual ('this build has no carriers', VerdictReason);
+
         Exit;
     end
 
@@ -2267,7 +2354,11 @@ begin
 
     if not CarriersRunWork () then
     begin
-        AssertEqual (0, CarrierCanRun (Work));
+        if CarrierCanRun (Work) = 0 then
+            AssertEqual ('processor refuses handed work', VerdictReason);
+        else
+            AssertEqual ('this build has no carriers', VerdictReason);
+
         Exit;
     end
 
