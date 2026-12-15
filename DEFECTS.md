@@ -63,6 +63,34 @@ what exposed it, by being wrong in exactly the same way — a fault that appears
 in the control as well as the experiment is in the instrument. The figures above
 are from the corrected run.
 
+**The collector is innocent, which is the first thing to know.** Swept on 0.8.2,
+compiled with carriers, 8 carriers and 320 jobs a run:
+
+| `ALG_COLLECT_EVERY` | unset | 0 | 1 | 50 | 200 |
+| --- | --- | --- | --- | --- | --- |
+| wrong of 320 | 8 | **6** | 11 | 7 | 8 |
+
+Every point reproduces and **0 reproduces as readily as 1**, so it is not the
+collection rate and not collection at all. That is the sweep L-11's lesson calls
+for, run before any mechanism was guessed at.
+
+**Two carriers are enough, and the rate rises with contention.** Same program,
+same build, carrier count varied:
+
+| carriers | 1 | 2 | 3 | 4 | 8 |
+| --- | --- | --- | --- | --- | --- |
+| wrong of 320 | **0** | **1** | 4 | 7 | 6–11 |
+
+So it needs more than one carrier and nothing more exotic than two.
+
+⚠️ **AND WHAT DISTINGUISHES THIS FROM A SHAPE THAT DOES NOT REPRODUCE IS THE
+KIND OF ALLOCATION.** The core built three approximations and all three were
+clean; theirs grows **one** String — `S := S + 'x'` — where this one makes a
+**fresh transient per step** and drops it, roughly 400 short-lived allocations a
+call, all immediately garbage. A growing buffer and the reuse of freed small
+blocks are different paths. The core's own arithmetic is what exposed the gap:
+1492 is not triangular at any n, because nothing here accumulates.
+
 **What this costs.** `threads`' own suite is intermittently red in one of its
 four configurations — 2 of 9 runs compiled with carriers — because one test had
 a pool job that built Strings. That job now does arithmetic instead, which is
