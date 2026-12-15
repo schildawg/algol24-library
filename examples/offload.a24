@@ -1,0 +1,116 @@
+/// Work handed to OS carriers, answering the same thing whether one took it.
+///
+/// This is the acceptance piece for `Offload`, and it is an acceptance piece
+/// rather than a demonstration because of what it is compared against: the
+/// tree walker refuses carrier work by name and runs the body on the calling
+/// execution, while a compiled program built with the carrier switch really
+/// does hand it to another core. `examples/check.sh` requires all three runs to
+/// print the same bytes, so agreement between them IS the surface's promise --
+/// a program is correct either way and asks `CarriersAvailable` only where the
+/// difference would change what it does.
+///
+/// Everything printed is therefore chosen to be the same on every processor.
+/// How many carriers ran the work, which carrier ran which piece, and in what
+/// order they finished are all deliberately absent: they differ by machine and
+/// would make the three runs incomparable, which is the same reason the
+/// statistics example seeds its generator rather than randomizing.
+uses threads;
+
+/// One piece of work, keeping its answer in its own object.
+///
+/// Each job writes only what it owns. A shared accumulator would be wrong here
+/// for a measured reason rather than a stylistic one: twelve jobs adding into
+/// one module variable across four carriers landed as eleven, because a read,
+/// an add and a write are three steps and nothing makes them one.
+class Sum;
+var
+    /// The first number this job adds.
+    From : Integer;
+
+    /// The last.
+    Upto : Integer;
+
+    /// What it came to, and 0 until the work has run.
+    Total : Integer;
+
+begin
+    constructor Init (From : Integer, Upto : Integer);
+    begin
+        this.From := From;
+        this.Upto := Upto;
+        this.Total := 0;
+    end
+
+    /// Adds its own slice up. Arithmetic rather than text, because a body that
+    /// allocates answered differently on concurrent carriers until 0.8.4 --
+    /// `DEFECTS.md` L-13 -- and an example should not carry a workaround it
+    /// does not explain.
+    procedure Run ();
+    begin
+        var Running := 0;
+
+        for var I := this.From; I <= this.Upto; I := I + 1 do
+        begin
+            Running := Running + I;
+        end
+
+        this.Total := Running;
+    end
+end
+
+begin
+    WriteLn ('Offloading eight slices of 1..8000');
+    WriteLn ('');
+
+    var Jobs := [];
+    var Slices := [];
+
+    for var N := 0; N <= 7; N := N + 1 do
+    begin
+        var Job := Sum (N * 1000 + 1, N * 1000 + 1000);
+        Jobs.Add (Job);
+
+        // Both spellings are the same call; this one reads as the sentence it
+        // is. `Offload` is an extension, so `Job.Run.Offload ()` would do.
+        Slices.Add (Offload (Job.Run));
+    end
+
+    // Each Job is waited for separately. A Job that has already finished
+    // answers at once, so this is not eight waits in series -- it is one wait
+    // for the slowest, asked eight times.
+    var Ended := 0;
+
+    for var Slice in Slices do
+    begin
+        if Slice.WaitFor (10000) then Ended := Ended + 1;
+    end
+
+    WriteLn ('slices that finished : ', Ended);
+
+    var Total := 0;
+    var Failed := 0;
+
+    for var Job in Jobs do
+    begin
+        Total := Total + Job.Total;
+    end
+
+    for var Slice in Slices do
+    begin
+        if Slice.Failure () <> nil then Failed := Failed + 1;
+    end
+
+    WriteLn ('slices that raised   : ', Failed);
+    WriteLn ('sum of 1..8000       : ', Total);
+    WriteLn ('');
+
+    // Gauss, computed here rather than written down: a constant in a test was
+    // wrong twice in this repository's history, both times because it was
+    // typed rather than derived.
+    // `div` and not `/`: real division always answers a Double, which printed
+    // the right number in the wrong shape -- 3.2004E7 beside an Integer total.
+    var Expected := 8000 * 8001 div 2;
+
+    WriteLn ('the same by Gauss    : ', Expected);
+    WriteLn ('agrees               : ', Total = Expected);
+end

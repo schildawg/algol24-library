@@ -1,11 +1,16 @@
 #!/bin/sh
 #
-# Builds examples/statistics.a24 into a native executable, with the library's
+# Builds an example into a native executable, with the library's
 # Algol-24 units compiled in.
 #
 # Run from the repository root:
 #
 #     examples/build.sh              # -> examples/build/statistics
+#     EXAMPLE=offload examples/build.sh   # -> examples/build/offload
+#
+# EXAMPLE names which one; `statistics` is the worked application and the
+# default. It is a variable rather than an argument because --static already
+# occupies the first one.
 #     examples/build.sh --static     # ... depending on nothing but libc
 #
 # WHAT GETS LINKED IN, EITHER WAY
@@ -45,7 +50,9 @@ case "${1:-}" in
 esac
 
 
-test -f examples/statistics.a24 || {
+EXAMPLE=${EXAMPLE:-statistics}
+
+test -f "examples/$EXAMPLE.a24" || {
     echo 'examples/build.sh: run me from the repository root' >&2
     exit 2
 }
@@ -60,14 +67,14 @@ if [ "$STATIC" = yes ]; then
     SRC=$(mktemp -d)
     trap 'rm -rf "$SRC"' EXIT
 
-    cp ./*.a24 examples/statistics.a24 "$SRC"
+    cp ./*.a24 "examples/$EXAMPLE.a24" "$SRC"
 
     # Drop the library clause so the symbols resolve from the executable.
     sed -i.bak "s/ in 'lib[a-z]*ffi\.so'//g" "$SRC"/*.a24
     rm -f "$SRC"/*.bak
 
     mkdir -p "$SRC/emitted"
-    ( cd "$SRC" && algc --compile --out=emitted statistics.a24 ) > /dev/null
+    ( cd "$SRC" && algc --compile --out=emitted "$EXAMPLE.a24" ) > /dev/null
 
     # soundffi.c and graphffi.c both reach SDL2, so a self-contained binary
     # that links the library's C needs SDL's headers and library too. Since 0.1.5
@@ -104,27 +111,34 @@ if [ "$STATIC" = yes ]; then
     # the link fails as `undefined reference to symbol 'atan'`; before compiler
     # 0.4.1 it failed here on `sincos` instead, from graphffi.c's arcs, which
     # is the same missing flag found from the other side. A no-op on macOS.
+    # ⚠️ -DALG_CARRIERS -lpthread SO THAT A COMPILED EXAMPLE CAN ACTUALLY USE
+    # A CARRIER. Without the switch `threads`' Offload still runs every body,
+    # on the calling execution, so examples/offload.a24 would print the right
+    # answers while exercising nothing -- which is the shape of a green that
+    # cannot fail. The switch governs behaviour and not presence, so it is a
+    # no-op for an example that never reaches a carrier.
     # shellcheck disable=SC2086
-    $CC $CFLAGS -DALG_FFI -o "$OUT/statistics" \
-        "$SRC"/emitted/*.c ./*ffi.c -lffi -lm $AUDIO $EXPORT
+    $CC $CFLAGS -DALG_FFI -DALG_CARRIERS -o "$OUT/$EXAMPLE" \
+        "$SRC"/emitted/*.c ./*ffi.c -lffi -lm -lpthread $AUDIO $EXPORT
 
     # NOT "self-contained": this links the library's own C in rather than
     # loading it at run time, but sdl2-config comes along unconditionally, so
     # the binary still needs SDL2 and Cocoa. Measured -- see examples/README.md.
-    echo "$OUT/statistics  (library C linked in; still needs SDL2)"
+    echo "$OUT/$EXAMPLE  (library C linked in; still needs SDL2)"
 else
     mkdir -p "$OUT/emitted"
-    algc --compile --out="$OUT/emitted" examples/statistics.a24 > /dev/null
+    algc --compile --out="$OUT/emitted" "examples/$EXAMPLE.a24" > /dev/null
 
     # -lm for the reason the static branch above gives, and it is NEW here:
     # this path links none of the library's own C, so it was fine until the
     # runtime itself began referencing math under -DALG_FFI.
     # shellcheck disable=SC2086
-    $CC $CFLAGS -DALG_FFI -o "$OUT/statistics" "$OUT"/emitted/*.c -lffi -lm
+    $CC $CFLAGS -DALG_FFI -DALG_CARRIERS -o "$OUT/$EXAMPLE" \
+        "$OUT"/emitted/*.c -lffi -lm -lpthread
 
     # dlopen resolves a bare library name against the working directory, so the
     # shims have to sit beside the binary and it has to be run from there.
     cp ./*ffi.so "$OUT"
 
-    echo "$OUT/statistics  (run it from $OUT, which holds the .so shims)"
+    echo "$OUT/$EXAMPLE  (run it from $OUT, which holds the .so shims)"
 fi
