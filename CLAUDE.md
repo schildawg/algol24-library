@@ -395,6 +395,34 @@ declaration to fit what libm happens to offer. `Trunc` is the worked case: libm'
   work`, `a carrier could not be started`, `carriers run work` — and the
   refusing branches assert that the recorded reason agrees with what the
   predicate says independently, which is a check rather than a tautology.
+- ⚠️ **THE POOL'S WAIT IS THE FIRST BLOCKING DECLARATION IN THIS LIBRARY THAT IS
+  NOT INERT, AND THE SUITE CANNOT SEE IT.** A pool carrier asleep on a condition
+  variable is **registered and idle**, which is exactly what
+  `alg_carrier_blocking` exists for: a collection started from another carrier
+  waits on `parked + blocking` and a sleeping carrier reaches no safe point.
+  ⚠️ **Removing the declaration and running the suite proves nothing** — 47 of 47
+  both ways, because the pool tests allocate about 2,400 times and the collection
+  threshold is 100,000. The discriminating control is one pool job that allocates
+  **300,000** times while three workers sit in the wait: **0.83 s and exact with
+  the declaration, killed at 100 s with stdout empty without it.** Same rule as
+  the lost-leave measurement — **the pair has to separate before the numbers mean
+  anything**, and a suite-sized workload is below the threshold where it can.
+- ⚠️ **A READ-MODIFY-WRITE ON A GUEST GLOBAL LOSES UPDATES ACROSS CARRIERS, AND
+  THAT IS WHY THE POOL'S QUEUE IS INTEGERS IN C.** Measured: twelve pool jobs
+  each adding a fixed total into one module variable produced **eleven**
+  increments — `16412`, which is exactly `11 × 1492` — while the count of work
+  finished said twelve and every parcel reported having run. A read, an add and
+  a write are three steps and nothing makes them one. So a guest `List` or
+  variable must not be the hand-over between carriers; `threadsffi.c` holds the
+  queue, and only handles from `Handoff` cross. Each pool job now writes **only
+  what it owns**, and the aggregate is taken on the calling carrier afterwards.
+  ⚠️ **One observation is enough for this, and that is not the usual rule** — it
+  is an existence claim about a race, where a *liveness* claim needs repetition.
+- ⚠️ **DERIVE A FIGURE IN A TEST RATHER THAN WRITING IT DOWN.** The assertion
+  above also carried a hand-computed constant, `1692`, where the real total is
+  `1492` — so the first failure had two causes at once and the wrong one was the
+  more obvious. The test now reads the expected figure off one job and asserts
+  the others match it, which cannot be wrong by arithmetic.
 - ⚠️ **A RAISE BETWEEN AN ENTER AND A LEAVE LOSES THE LEAVE, AND A LOST LEAVE
   STOPS THE WORLD — MEASURED HERE, NOT INFERRED.** A scratch carrier that
   registers and then returns *without* leaving, which is what any raise between
@@ -1172,10 +1200,10 @@ here spawns a **fresh program**, never forks.
 | `file` | whole-file: `ReadAll`, `WriteAll`, `AppendAll`, `ReadLines`, `WriteLines`, `Exists`, `IsDirectory`, `FileSize`, `Erase`, `Rename`, `CopyFile`; streaming: the `InFile` reader (`ReadLine`, `AtEnd`, `ReadBytes`) and the `OutFile` writer (`Write`, `WriteLine`, `WriteBytes`, `Flush`) with `AppendFile` inheriting it, each with `Position`, `Seek`, `Size` and an idempotent `Close`, no free-function aliases on any of them; `RecordFile` indexes fixed-width records by number — Turbo Pascal's `file of Record` with the width given rather than computed; directories through the `Directory` iterator and `Entries`, paths through `SplitPath` (answering a `PathParts`) and `FullPath`, which need no C at all; `fileffi.c` is C99 plus POSIX `dirent`, which mingw-w64 also ships — so it still cross-compiles for Windows | 43 | complete |
 | `strings` | `Trim`, `Upper`, `Lower`, `Repeat`, `Split`, `Join`, `Delete`, `Insert`, `Replace` — every one an `extension`, so each may be written `Trim (S)` or `S.Trim ()`; `Join`'s receiver is a List rather than a String; ASCII-only case, `Delete` and `Insert` total over any index, no C at all | 48 | complete |
 | `time` | `Now`, `UtcNow`, `At`, `UtcAt` answering a `DateTime` with `Text`; `UtcOffset`, `IsDaylightSaving`; `timeffi.c` is C89 `localtime_r`. `GetDate`/`GetTime`'s four `var` parameters become one returned object; `SetDate`/`SetTime` are absent, needing root | 9 | complete |
-| `threads` | virtual threads over the 0.7.0 coroutines, with the scheduler here: the `Thread` class (`Execute`, `Start`, `Terminate`/`Terminated`, `WaitFor`, `Finished`, `Synchronize`, `Queue`), `Spawn`, `Sleep`, `RunThreads`, `CriticalSection` (`Enter`, `TryEnter`, `Leave`) and a manual-reset `Gate` (`Signal`, `Reset`, `WaitFor`); one carrier, so nothing blocks and everything that waits gives way; `threadsffi.c` was **one** function, a nap, and now also carries the OS carrier layer -- `can_run`, `start`, `done`, `join`, `which` over `Handoff` and `alg_carrier_call`, a 32-slot table claimed by compare-exchange, with a private `Parcel` in the unit so that what is parked is a catcher and never a consumer's body | 41 | complete |
+| `threads` | virtual threads over the 0.7.0 coroutines, with the scheduler here: the `Thread` class (`Execute`, `Start`, `Terminate`/`Terminated`, `WaitFor`, `Finished`, `Synchronize`, `Queue`), `Spawn`, `Sleep`, `RunThreads`, `CriticalSection` (`Enter`, `TryEnter`, `Leave`) and a manual-reset `Gate` (`Signal`, `Reset`, `WaitFor`); one carrier, so nothing blocks and everything that waits gives way; `threadsffi.c` was **one** function, a nap, and now also carries the OS carrier layer -- `here`, `can_run`, `start`, `done`, `join`, `which` over `Handoff` and `alg_carrier_call`, a 32-slot table claimed by compare-exchange, and a **carrier pool** -- `start`, `submit`, `ran`, `queued`, `stop`, `which` over a 256-handle ring behind a mutex and a condition variable whose wait is declared blocking -- with a private `Parcel` in the unit so that what is parked is a catcher and never a consumer's body | 47 | complete |
 | `dos` | `DiskFree`, `DiskSize` by path rather than drive number and unbounded rather than `LongInt`; `GetEnv`, `HasEnv`, `Environment` answering a List, `EnvName`/`EnvValue`; `Exec` through `posix_spawn` with an argument List and **no shell**; `dosffi.c` is POSIX, not C99 | 14 | complete |
 
-The Tests column is the unit's own `test` blocks, 629 in all — counted with
+The Tests column is the unit's own `test` blocks, 635 in all — counted with
 `grep -c "^test '"`, every one being top-level and single-quoted. `threads`
 added 34 of them on 2026-12-13, the last being the regression test for a
 liveness bug of its own that v0.4.0 shipped — see `NOTES-THREADS.md` §5c.

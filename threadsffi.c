@@ -423,3 +423,357 @@ int64_t alg_libthreads_carrier_which (int64_t slot)
 
     return (int64_t) atomic_load (&alg_carriers[slot].which);
 }
+
+/* ------------------------------------------------- the carrier pool ------ */
+
+/* A fixed set of carriers taking handed-off work from one queue.
+ *
+ * The pool is what `CarrierStart` is not: a carrier per piece of work costs a
+ * thread per task, which for the background work this exists to serve -- many
+ * small jobs -- is most of the cost. Here the carriers are started once and the
+ * work is what moves.
+ *
+ * Only Integers are shared across the boundary. The queue holds handles from
+ * `Handoff` and nothing else, so no guest value and no guest collection is
+ * touched by two carriers at once: the policy above this may be written in
+ * Algol-24 against per-thread state, and the hand-over itself cannot be,
+ * because a guest List mutated from two carriers has no defined meaning.
+ *
+ * A worker waiting for work is REGISTERED AND IDLE, which is the exact case the
+ * blocking declaration exists for: a collection started from another carrier
+ * waits on `parked + blocking`, and a carrier asleep on a condition variable
+ * reaches no safe point and would never answer. So the wait is declared, and
+ * this is the first place in this library where that declaration is
+ * load-bearing rather than inert -- the thirteen in the shims are made from a
+ * carrier that never collects, and these are not.
+ */
+
+#define ALG_POOL_QUEUE 256
+#define ALG_POOL_MAX    16
+
+struct alg_pool_worker
+{
+#ifdef _WIN32
+    HANDLE    thread;
+#else
+    pthread_t thread;
+#endif
+    int64_t   which;
+    int       live;
+};
+
+static struct alg_pool_worker alg_pool_workers[ALG_POOL_MAX];
+
+static int32_t alg_pool_ring[ALG_POOL_QUEUE];
+static int     alg_pool_head  = 0;     /* next to take */
+static int     alg_pool_count = 0;     /* how many are waiting */
+static int     alg_pool_size  = 0;     /* how many carriers are running */
+static int     alg_pool_stop  = 0;
+
+static atomic_int alg_pool_ran;        /* pieces of work that have returned */
+static atomic_int alg_pool_raised;     /* pieces that answered `raised` */
+
+#ifdef _WIN32
+static CRITICAL_SECTION   alg_pool_lock;
+static CONDITION_VARIABLE alg_pool_wake;
+static int                alg_pool_ready = 0;
+
+static void alg_pool_init_once (void)
+{
+    if (!alg_pool_ready)
+    {
+        InitializeCriticalSection (&alg_pool_lock);
+        InitializeConditionVariable (&alg_pool_wake);
+        alg_pool_ready = 1;
+    }
+}
+
+static void alg_pool_acquire (void) { EnterCriticalSection (&alg_pool_lock); }
+static void alg_pool_release (void) { LeaveCriticalSection (&alg_pool_lock); }
+
+/* Waits for the queue to change, declaring the span. Called with the lock
+ * held, as a condition variable requires. */
+static void alg_pool_wait (void)
+{
+    alg_blocking (1);
+    SleepConditionVariableCS (&alg_pool_wake, &alg_pool_lock, INFINITE);
+    alg_blocking (0);
+}
+
+static void alg_pool_signal (void)    { WakeConditionVariable (&alg_pool_wake); }
+static void alg_pool_signal_all (void) { WakeAllConditionVariable (&alg_pool_wake); }
+#else
+static pthread_mutex_t alg_pool_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t  alg_pool_wake = PTHREAD_COND_INITIALIZER;
+
+static void alg_pool_init_once (void) { }
+static void alg_pool_acquire (void) { pthread_mutex_lock (&alg_pool_lock); }
+static void alg_pool_release (void) { pthread_mutex_unlock (&alg_pool_lock); }
+
+static void alg_pool_wait (void)
+{
+    alg_blocking (1);
+    pthread_cond_wait (&alg_pool_wake, &alg_pool_lock);
+    alg_blocking (0);
+}
+
+static void alg_pool_signal (void)     { pthread_cond_signal (&alg_pool_wake); }
+static void alg_pool_signal_all (void) { pthread_cond_broadcast (&alg_pool_wake); }
+#endif
+
+/* Takes the next handle, or 0 when the pool is stopping.
+ *
+ * 0 can stand for "nothing" because `Handoff` never answers it -- the core made
+ * that guarantee precisely so a cell holding no work cannot name the first
+ * thing parked.
+ */
+static int32_t alg_pool_take (void)
+{
+    int32_t handle = 0;
+
+    alg_pool_acquire ();
+
+    while (alg_pool_count == 0 && !alg_pool_stop)
+    {
+        alg_pool_wait ();
+    }
+
+    if (alg_pool_count > 0)
+    {
+        handle = alg_pool_ring[alg_pool_head];
+        alg_pool_head = (alg_pool_head + 1) % ALG_POOL_QUEUE;
+        alg_pool_count -= 1;
+    }
+
+    alg_pool_release ();
+
+    return handle;
+}
+
+/* A pool carrier: register once, run work until the pool stops, deregister.
+ *
+ * The work is run with the lock RELEASED. Holding it across guest code would
+ * serialise the pool down to one carrier and, worse, hold a lock across a
+ * collection.
+ */
+static void alg_pool_body (struct alg_pool_worker *worker)
+{
+    int32_t handle;
+
+    worker->which = alg_enter_fn ();
+
+    while ((handle = alg_pool_take ()) != 0)
+    {
+        if (alg_call_fn (handle) == 2)
+        {
+            atomic_fetch_add (&alg_pool_raised, 1);
+        }
+
+        atomic_fetch_add (&alg_pool_ran, 1);
+    }
+
+    alg_leave_fn (worker->which);
+}
+
+#ifdef _WIN32
+static DWORD WINAPI alg_pool_trampoline (LPVOID arg)
+{
+    alg_pool_body ((struct alg_pool_worker *) arg);
+    return 0;
+}
+#else
+static void *alg_pool_trampoline (void *arg)
+{
+    alg_pool_body ((struct alg_pool_worker *) arg);
+    return NULL;
+}
+#endif
+
+/* Starts Count carriers and answers how many are running, or a negative
+ * reason: -1 no carrier primitives, -2 a pool is already running, -3 the host
+ * refused the first thread.
+ *
+ * A count outside 1..16 is clamped rather than refused, so a caller asking for
+ * one per core on a machine with many gets a defined answer.
+ */
+int64_t alg_libthreads_pool_start (int64_t count)
+{
+    int i;
+
+    if (!alg_carrier_resolve ())
+    {
+        return -1;
+    }
+
+    alg_pool_init_once ();
+
+    alg_pool_acquire ();
+    if (alg_pool_size != 0)
+    {
+        alg_pool_release ();
+        return -2;
+    }
+
+    if (count < 1)            count = 1;
+    if (count > ALG_POOL_MAX) count = ALG_POOL_MAX;
+
+    alg_pool_stop  = 0;
+    alg_pool_head  = 0;
+    alg_pool_count = 0;
+    atomic_store (&alg_pool_ran, 0);
+    atomic_store (&alg_pool_raised, 0);
+    alg_pool_release ();
+
+    for (i = 0; i < (int) count; i += 1)
+    {
+        alg_pool_workers[i].which = -1;
+        alg_pool_workers[i].live  = 1;
+
+#ifdef _WIN32
+        alg_pool_workers[i].thread = CreateThread (NULL, 0, alg_pool_trampoline,
+                                                   &alg_pool_workers[i], 0, NULL);
+        if (alg_pool_workers[i].thread == NULL)
+        {
+            alg_pool_workers[i].live = 0;
+            break;
+        }
+#else
+        if (pthread_create (&alg_pool_workers[i].thread, NULL,
+                            alg_pool_trampoline, &alg_pool_workers[i]) != 0)
+        {
+            alg_pool_workers[i].live = 0;
+            break;
+        }
+#endif
+    }
+
+    if (i == 0)
+    {
+        return -3;
+    }
+
+    alg_pool_acquire ();
+    alg_pool_size = i;
+    alg_pool_release ();
+
+    return (int64_t) i;
+}
+
+/* Puts the work at Handle on the pool's queue, answering 0, or -1 with no pool
+ * running and -2 with the queue full.
+ *
+ * Never waits. A full queue is the caller's to deal with, because the thing a
+ * caller would do instead -- block until there is room -- is the one thing this
+ * unit's model forbids.
+ */
+int64_t alg_libthreads_pool_submit (int64_t handle)
+{
+    alg_pool_acquire ();
+
+    if (alg_pool_size == 0 || alg_pool_stop)
+    {
+        alg_pool_release ();
+        return -1;
+    }
+
+    if (alg_pool_count == ALG_POOL_QUEUE)
+    {
+        alg_pool_release ();
+        return -2;
+    }
+
+    alg_pool_ring[(alg_pool_head + alg_pool_count) % ALG_POOL_QUEUE] =
+        (int32_t) handle;
+    alg_pool_count += 1;
+
+    alg_pool_signal ();
+    alg_pool_release ();
+
+    return 0;
+}
+
+/* How many pieces of work the pool has finished, and how many of those
+ * answered `raised`. 0 asks the first, anything else the second.
+ */
+int64_t alg_libthreads_pool_ran (int64_t which)
+{
+    return which == 0 ? (int64_t) atomic_load (&alg_pool_ran)
+                      : (int64_t) atomic_load (&alg_pool_raised);
+}
+
+/* How many pieces are still queued, not counting any being run.
+ */
+int64_t alg_libthreads_pool_queued (void)
+{
+    int64_t queued;
+
+    alg_pool_acquire ();
+    queued = (int64_t) alg_pool_count;
+    alg_pool_release ();
+
+    return queued;
+}
+
+/* Stops the pool, waits for every carrier to deregister and answers how many
+ * were stopped.
+ *
+ * Work still queued is abandoned rather than drained: a caller that wanted it
+ * finished waits for the count first, and draining here would make the stop
+ * unbounded. Blocking is declared for the joins, which are unbounded in the
+ * length of whatever work is in flight.
+ */
+int64_t alg_libthreads_pool_stop (void)
+{
+    int i;
+    int size;
+
+    alg_pool_acquire ();
+    size = alg_pool_size;
+    if (size == 0)
+    {
+        alg_pool_release ();
+        return 0;
+    }
+    alg_pool_stop = 1;
+    alg_pool_signal_all ();
+    alg_pool_release ();
+
+    alg_blocking (1);
+    for (i = 0; i < size; i += 1)
+    {
+        if (alg_pool_workers[i].live)
+        {
+#ifdef _WIN32
+            WaitForSingleObject (alg_pool_workers[i].thread, INFINITE);
+            CloseHandle (alg_pool_workers[i].thread);
+#else
+            pthread_join (alg_pool_workers[i].thread, NULL);
+#endif
+            alg_pool_workers[i].live = 0;
+        }
+    }
+    alg_blocking (0);
+
+    alg_pool_acquire ();
+    alg_pool_size  = 0;
+    alg_pool_count = 0;
+    alg_pool_head  = 0;
+    alg_pool_release ();
+
+    return (int64_t) size;
+}
+
+/* Which of the runtime's carriers the pool's Nth worker took, or -1.
+ *
+ * The evidence that the pool really is several carriers rather than one doing
+ * the work in turn, which a correct set of answers cannot distinguish.
+ */
+int64_t alg_libthreads_pool_which (int64_t n)
+{
+    if (n < 0 || n >= ALG_POOL_MAX)
+    {
+        return -1;
+    }
+
+    return alg_pool_workers[n].which;
+}

@@ -2354,6 +2354,98 @@ So the unit records **why** — `this build has no carriers`,
 agrees with what the predicate answers independently. That is a check and not a
 tautology: a verdict that set the wrong reason fails it.
 
+### The carrier pool, and the first blocking declaration here that is load-bearing
+
+Built 2026-12-14 on 0.8.1, still entirely `private`. Six more functions in
+`threadsffi.c` over a 256-handle ring behind a mutex and a condition variable:
+`pool_start`, `pool_submit`, `pool_ran`, `pool_queued`, `pool_stop`,
+`pool_which`.
+
+⚠️ **The pool is what `CarrierStart` is not.** A carrier per piece of work costs
+a thread per task, and for the background work level 3 exists to serve — many
+small jobs — that is most of the cost. Here the carriers start once and the work
+is what moves.
+
+⚠️ **ONLY INTEGERS CROSS, AND THAT IS NOW A MEASURED REQUIREMENT RATHER THAN A
+PREFERENCE.** §2 settled that the queue is this library's *because* a queue over
+the primitives can be written in Algol-24. It cannot be written as a shared
+guest structure: a `List` or a variable mutated from two carriers has no defined
+meaning, and the measurement below is what proved it. So the **hand-over** is C
+holding handles, and the **policy** above it is Algol-24 against state each
+thread owns — which is the same division, arrived at by the same rule, with the
+seam moved to where the evidence put it.
+
+⚠️ **AND THE WAIT IS WHERE `alg_carrier_blocking` STOPS BEING INERT.** A pool
+carrier asleep on a condition variable is **registered and idle** — precisely
+the case the declaration exists for, since a collection started elsewhere waits
+on `parked + blocking` and a sleeping carrier reaches no safe point. The
+thirteen declarations in the shims were claimed as doing nothing, correctly,
+because this library had one carrier that never collects. This one does
+something.
+
+| the pool's wait | |
+| --- | --- |
+| declared | **0.83 s**, exit 0, the work's total exact, four carriers stopped |
+| undeclared | **killed at 100 s**, stdout empty |
+
+⚠️ **AND THE SUITE-LEVEL VERSION OF THAT CONTROL PROVED NOTHING**, which is the
+part to keep. Removing the declaration and running the whole unit gives **47 of
+47 both ways**: the pool tests allocate about 2,400 times and the collection
+threshold is 100,000, so no collection ever happens while a worker waits. The
+discriminating control needed **one job allocating 300,000 times** with three
+workers idle beside it. Same rule as the lost-leave measurement two sections
+up — **the pair has to separate before the numbers mean anything** — and a
+suite-sized workload sits below the threshold at which it can.
+
+### ⚠️ A READ-MODIFY-WRITE ON A GUEST GLOBAL LOSES UPDATES ACROSS CARRIERS
+
+Found by writing a test that depended on it, which is the only reason it was
+seen at all. Twelve pool jobs, each adding a fixed total into one module
+variable:
+
+| | |
+| --- | --- |
+| work the pool reported finished | **12** |
+| parcels reporting `Ran` | **12**, all of them |
+| the sum | **16412**, which is exactly **11 × 1492** |
+
+So one increment of twelve was lost. A read, an add and a write are three steps
+and nothing here makes them one. ⚠️ **One observation settles this, and that is
+not this file's usual rule** — it is an *existence* claim about a race, where a
+**liveness** claim needs repetition, which is why §5c's scheduler bug took
+thirty-three runs to show and this took one.
+
+Two things follow. The pool's queue holds Integers in C, as above. And each pool
+job now writes **only what it owns**, with the aggregate taken on the calling
+carrier after the work is known to be finished.
+
+⚠️ **The same failure carried a second cause and the wrong one was more
+obvious.** The assertion also used a hand-computed constant — `1692`, where the
+real total is `1492` — so the first red had two faults in it at once. The test
+now **derives** the expected figure from one job and asserts the rest match,
+which cannot be wrong by arithmetic. Written down here because the lesson is
+general: a figure a test asserts should be derived where it can be, and a red
+with two causes is read wrongly by default.
+
+### ⚠️ [FUN-017] BIT A THIRD TIME TODAY, SELF-INFLICTED, IN THE SCRATCHPAD
+
+The compiled suite reported **6 of 47 failed** in both compiled configurations,
+every one of them `No foreign symbol 'alg_libthreads_pool_start'`. The binary
+was built into the scratchpad, which still held a `libthreadsffi.so` copied
+there hours earlier for an unrelated probe — and a bare library name is searched
+**beside the running binary first**. Removing the stale copy: **47 of 47, both
+compiled builds, exit 0.**
+
+Twice before in the same session: `algvm` answering `No foreign symbol` for a
+scratch program because it resolved its own **bundled** snapshot, and this.
+⚠️ **So a scratch experiment needs the same discipline `test.sh` has** — the
+processor copied beside the shims, and nothing stale anywhere the search can
+reach. The rule this file already states for the suite is not a rule about the
+suite.
+
+**Four configurations, 47 of 47 each**: interpreted, on the machine, compiled
+with carriers, compiled without.
+
 ## Appendix: how this was gathered
 
 Line references were read from this repository on 2026-12-12 and the static

@@ -166,6 +166,88 @@ private function CarrierJoin (Slot : Integer) : Integer;
 private function CarrierWhich (Slot : Integer) : Integer;
     external 'alg_libthreads_carrier_which' in 'libthreadsffi.so';
 
+/// Starts Count carriers taking handed-off work from one queue, answering how
+/// many run.
+///
+/// A negative answer is a reason: -1 no carrier primitives, -2 a pool is already
+/// running, -3 the host refused the first thread. A count outside 1 to 16 is
+/// clamped rather than refused, so asking for one per core answers on any
+/// machine.
+///
+/// # Examples
+/// `Work Submitted To The Pool Runs On More Than One Carrier`
+///
+/// # Since
+/// 0.8.0
+private function PoolStart (Count : Integer) : Integer;
+    external 'alg_libthreads_pool_start' in 'libthreadsffi.so';
+
+/// Queues the work at Handle for the pool, answering 0, -1 with no pool running
+/// or -2 with the queue full.
+///
+/// Never waits. A full queue is the caller's to deal with, because the thing a
+/// caller would otherwise do is block until there is room, which is the one
+/// thing this unit's model forbids.
+///
+/// # Examples
+/// `A Full Queue Is Refused Rather Than Waited On`
+///
+/// # Since
+/// 0.8.0
+private function PoolSubmit (Handle : Integer) : Integer;
+    external 'alg_libthreads_pool_submit' in 'libthreadsffi.so';
+
+/// How much work the pool has finished, or how much of it raised.
+///
+/// 0 asks the first and anything else the second. The second should stay at
+/// zero for as long as what is submitted is a `Parcel.Run`, a catcher being
+/// unable to let anything out.
+///
+/// # Examples
+/// `Work Submitted To The Pool Runs On More Than One Carrier`
+///
+/// # Since
+/// 0.8.0
+private function PoolRan (Which : Integer) : Integer;
+    external 'alg_libthreads_pool_ran' in 'libthreadsffi.so';
+
+/// How much work is still queued, not counting what is being run.
+///
+/// # Examples
+/// `A Full Queue Is Refused Rather Than Waited On`
+///
+/// # Since
+/// 0.8.0
+private function PoolQueued () : Integer;
+    external 'alg_libthreads_pool_queued' in 'libthreadsffi.so';
+
+/// Stops the pool and answers how many carriers were stopped.
+///
+/// Work still queued is abandoned rather than drained: a caller wanting it
+/// finished waits on the count first, and draining here would make stopping
+/// unbounded in the length of the queue.
+///
+/// # Examples
+/// `Stopping A Pool Twice Answers Nothing The Second Time`
+///
+/// # Since
+/// 0.8.0
+private function PoolStop () : Integer;
+    external 'alg_libthreads_pool_stop' in 'libthreadsffi.so';
+
+/// Which of the runtime's carriers the pool's Nth worker took, or -1.
+///
+/// The evidence that a pool is several carriers rather than one doing the work
+/// in turn, which a correct set of answers cannot distinguish by itself.
+///
+/// # Examples
+/// `Work Submitted To The Pool Runs On More Than One Carrier`
+///
+/// # Since
+/// 0.8.0
+private function PoolWhich (N : Integer) : Integer;
+    external 'alg_libthreads_pool_which' in 'libthreadsffi.so';
+
 /// A piece of work wrapped so that nothing it raises reaches the boundary.
 ///
 /// What is handed to a carrier is a `Parcel.Run` and never a consumer's body,
@@ -2378,4 +2460,211 @@ begin
 
     // And a slot already joined is no longer a carrier.
     AssertEqual (-1, CarrierJoin (B));
+end
+
+/// One piece of work for a pool test, keeping its answer in its own object.
+///
+/// Each job writes only what it owns. An earlier version of this had every body
+/// add into one module variable, which lost an update across four carriers --
+/// twelve jobs, eleven increments -- because a read, an add and a write to a
+/// guest global are three steps and nothing makes them one. That is the measured
+/// reason the pool's own queue holds Integers in C rather than a guest List.
+private class PoolJob;
+var
+    /// What this job added up, and 0 until it has run.
+    Total : Integer;
+
+begin
+    constructor Init ();
+    begin
+        this.Total := 0;
+    end
+
+    /// Builds two hundred Strings and keeps their total length.
+    procedure Run ();
+    begin
+        var Sum := 0;
+
+        for var I := 1; I <= 200; I := I + 1 do
+        begin
+            var S := 'pool ' + Str (I);
+            Sum := Sum + S.Length;
+        end
+
+        this.Total := Sum;
+    end
+end
+
+/// A body that naps, so a queue can be seen full before it drains.
+private procedure PoolSlowBody ();
+begin
+    Nap (50);
+end
+
+test 'Submitting To The Pool With Nothing Running Is Refused';
+begin
+    // True on every processor: there is no pool until one is started, and the
+    // refusal is the answer rather than a raise.
+    AssertEqual (-1, PoolSubmit (1));
+    AssertEqual (0, PoolQueued ());
+    AssertEqual (0, PoolStop ());
+end
+
+test 'A Pool Worker Index Outside The Table Is Refused';
+begin
+    AssertEqual (-1, PoolWhich (-1));
+    AssertEqual (-1, PoolWhich (16));
+end
+
+test 'Work Submitted To The Pool Runs On More Than One Carrier';
+begin
+    if not CarriersRunWork () then
+    begin
+        AssertEqual (-1, PoolSubmit (1));
+        Exit;
+    end
+
+    var Started := PoolStart (4);
+    AssertEqual (4, Started);
+
+    try
+        var Parcels := [];
+        var Jobs := [];
+
+        for var I := 1; I <= 12; I := I + 1 do
+        begin
+            var J := PoolJob ();
+            Jobs.Add (J);
+
+            var P := Parcel (J.Run);
+            Parcels.Add (P);
+            AssertEqual (0, PoolSubmit (Handoff (P.Run)));
+        end
+
+        // No upper bound is asserted. The count is a hang detector rather than
+        // a claim about how long twelve small jobs take.
+        var Polls := 0;
+        while PoolRan (0) < 12 and Polls < 600 do
+        begin
+            Nap (10);
+            Polls := Polls + 1;
+        end
+
+        AssertEqual (12, PoolRan (0));
+
+        // Nothing raised, because what was submitted is a catcher.
+        AssertEqual (0, PoolRan (1));
+
+        for var P in Parcels do
+        begin
+            AssertEqual (True, P.Ran);
+            AssertEqual (False, P.Raised);
+        end
+
+        // Every job computes the same total into its own object, so this pins
+        // that each ran and finished rather than merely being counted. The
+        // figure is derived on this carrier from one job rather than written
+        // down, a constant guessed by hand having been wrong here once.
+        var Expected := Jobs[0].Total;
+        AssertTrue (Expected > 0);
+
+        var Sum := 0;
+        for var J in Jobs do
+        begin
+            AssertEqual (Expected, J.Total);
+            Sum := Sum + J.Total;
+        end
+
+        AssertEqual (12 * Expected, Sum);
+
+        // And the pool really is several carriers. A correct set of answers
+        // cannot tell four carriers from one taking the queue in turn, so the
+        // slots are what settles it: all four are distinct and none is the main
+        // execution's 0.
+        var Seen := [];
+        for var N := 0; N <= 3; N := N + 1 do
+        begin
+            var W := PoolWhich (N);
+            AssertTrue (W > 0);
+            AssertEqual (False, Seen.Contains (W));
+            Seen.Add (W);
+        end
+    finally
+        // The pool is global, so a failed assertion above must not leave one
+        // running for every later test to meet -- the fixture rule this
+        // repository already paid for once.
+        PoolStop ();
+    end
+end
+
+test 'A Second Pool Is Refused While One Runs';
+begin
+    if not CarriersRunWork () then
+    begin
+        AssertEqual (-1, PoolSubmit (1));
+        Exit;
+    end
+
+    AssertEqual (2, PoolStart (2));
+
+    try
+        AssertEqual (-2, PoolStart (2));
+    finally
+        PoolStop ();
+    end
+end
+
+test 'Stopping A Pool Twice Answers Nothing The Second Time';
+begin
+    if not CarriersRunWork () then
+    begin
+        AssertEqual (0, PoolStop ());
+        Exit;
+    end
+
+    AssertEqual (3, PoolStart (3));
+    AssertEqual (3, PoolStop ());
+    AssertEqual (0, PoolStop ());
+
+    // And a pool can be started again after being stopped, which a leaked
+    // worker slot would refuse.
+    AssertEqual (1, PoolStart (1));
+    AssertEqual (1, PoolStop ());
+end
+
+test 'A Full Queue Is Refused Rather Than Waited On';
+begin
+    if not CarriersRunWork () then
+    begin
+        AssertEqual (-1, PoolSubmit (1));
+        Exit;
+    end
+
+    // One carrier, and bodies that nap 50 ms. Draining the queue therefore
+    // takes seconds where filling it takes milliseconds, so the margin is not
+    // a claim about this machine's speed.
+    AssertEqual (1, PoolStart (1));
+
+    try
+        var Refused := 0;
+        var Accepted := 0;
+
+        for var I := 1; I <= 300; I := I + 1 do
+        begin
+            var P := Parcel (PoolSlowBody);
+            var R := PoolSubmit (Handoff (P.Run));
+
+            if R = 0 then Accepted := Accepted + 1;
+            if R = -2 then Refused := Refused + 1;
+        end
+
+        AssertTrue (Refused > 0);
+        AssertEqual (300, Accepted + Refused);
+
+        // The queue holds 256, and one of them may already be in flight.
+        AssertTrue (Accepted >= 256);
+        AssertTrue (Accepted <= 257);
+    finally
+        PoolStop ();
+    end
 end
