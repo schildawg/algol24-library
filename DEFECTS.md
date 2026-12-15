@@ -14,6 +14,67 @@ Three kinds of thing, and the distinction matters:
 
 ## Defects
 
+### L-15 — the C back end holds short-circuit operands in file-scope statics, which two carriers race
+
+**Status:** open, found 2026-12-15 on the tapped **0.8.4**, compiled with
+`-DALG_CARRIERS`, under ThreadSanitizer. ⚠️ **Read from the EMITTED C, which is
+an artifact in this repository's own build directory rather than the compiler's
+sources** — so the mechanism below is measured here and is not an inference
+about the runtime's insides.
+
+`and` and `or` yield an operand [EXP-010], and the back end materialises that
+operand into a **file-scope static**. One emitted file carries eleven of them:
+
+```console
+$ grep -nE '^static Value [a-z]+_[0-9]+;' threads.c
+100:static Value or_0;
+104:static Value or_1;
+...
+220:static Value or_10;
+total: 11
+```
+
+So every `and` or `or` in a program writes a global, and two carriers evaluating
+one at the same time write the same global.
+
+**Measured, with both stacks naming two pool carriers:**
+
+```console
+WARNING: ThreadSanitizer: data race
+  Write of size 8 at 0x0001027120c8 by thread T31:
+    #0 m_cellclaimer_run_0 threads.c:5696
+    ...
+    #7 alg_carrier_call algol.c:9123
+    #8 alg_pool_trampoline threadsffi.c:666
+  Previous write of size 8 at 0x0001027120c8 by thread T29:
+    #0 m_cellclaimer_run_0 threads.c:5696
+    ... identical
+  Location is global 'or_6.0'
+```
+
+⚠️ **`Location is global` is the whole finding.** The source at that line is
+`while CellRead (this.Gate) < this.Expect and Waits < 1000 do`, whose operands
+are a field of `this` and a local — nothing shared. The shared thing is the
+compiler's temporary, and this library declares no global of that name.
+
+**Eleven races in the run, of which four name this shape** and seven name
+`alg_handoff` against `alg_carrier_call` on the handoff table, where the main
+thread's side reports `(mutexes: write M0)` and the carrier's side does not —
+that second group is the runtime's and is reported as data rather than
+diagnosed here.
+
+⚠️ **AND ALL 58 TESTS PASSED IN THE SAME RUN.** The race is silent: the
+sanitizer is the only thing that saw it, which is why it survived twenty clean
+repetitions on the machine and four configurations of the suite. A green is not
+evidence of the absence of a race, and this is the sharpest instance of that
+rule this repository has met.
+
+**Why it is larger than its own measurement.** `and` and `or` are ordinary
+operators. Any guest code reaching a carrier may use one, so this is not
+specific to a test fixture; it is specific to **compiled code running on more
+than one carrier**, which is exactly what level 3 exists for. `threads.a24`
+alone emits eleven of these statics.
+
 ### L-14 — `alg_carrier_leave` does not give the slot back, so a program may register about 64 carriers ever
 
 **Status:** open here. **Fixed in the core and tagged v0.8.4 on 2026-12-15**,
@@ -166,8 +227,14 @@ call allocated fresh, which is the climb.
 where the thread already holds a slot. Main stays at 0 across ten asks and a
 fresh thread is given 1. ⚠️ **And the guard this library proposed for it would
 not have fired** — `which != carrier_slot` compares equal, the slot being its
-own. The core's answer is to count the pair with a per-thread depth, which lands
-in the dev stream and under which this fix stays correct.
+own. The core's answer is to count the pair with a per-thread depth — one `leave` per
+`enter`, the slot returning when the last one does — so that the obvious shape
+stops being a trap rather than becoming a documented hazard. ⚠️ **No version is
+named for it here on purpose**: it was staged as `0.9.0-dev.1` at commit
+`b1a8a2f` and the core is renumbering it, and this file has named a release that
+did not exist once already. **Nothing of this library's depends on it** — asking
+`alg_carrier_slot ()` before entering is correct under either runtime — so the
+number can be recorded when there is one to check against `git tag`.
 
 **Why it matters beyond a test suite.** A long-running program that offloads in
 phases — a world loader that starts carriers for a level and stops them between
