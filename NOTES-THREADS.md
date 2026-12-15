@@ -2192,6 +2192,80 @@ shape this library has twice been fooled by. So the queue must decide
 whether carrier work is possible **once, at start-up, on a handle it owns**, and
 never re-derive it per item.
 
+### What was built on 0.8.0, and what level 3 still owes
+
+The carrier layer, 2026-12-14. **No new public surface** — level 3 is the
+surface §3 already agreed, running on carriers, so every name here is
+`private`. Five functions in `threadsffi.c` over `Handoff` and
+`alg_carrier_call`, and a class in the unit:
+
+| | |
+| --- | --- |
+| `CarrierCanRun (Handle)` | the predicate, asked **before** the work is handed over |
+| `CarrierStart (Handle)` | answers as soon as the thread exists, knowing nothing about the work |
+| `CarrierDone (Slot)` | polls and **never waits**, so a verb here can still give way |
+| `CarrierJoin (Slot)` | the one call that blocks, and so the one that declares a span |
+| `CarrierWhich (Slot)` | which of the runtime's carriers it ran on |
+| `Parcel` | the catcher that is parked instead of a consumer's body |
+
+⚠️ **`Done` exists because this unit's model is that nothing blocks.** A
+carrier that could only be joined would stop every thread the moment anything
+waited on one — the fault `graph.Delay` already has against this unit, acquired
+deliberately a second time. A poll is what lets `RunThreads` keep giving way.
+
+⚠️ **And `CarriersRunWork` settles its verdict by RUNNING rather than by
+asking.** It hands a body that does nothing to a real carrier and reads back
+whether it ran, so the answer is a measurement. It is taken once and kept —
+not for speed, but because a handle parked where nothing can ever run it cannot
+be given back, so asking twice on the tree walker would leave two parked
+entries rather than one. Where the answer is yes nothing is left behind at all,
+the probe's own handle being spent by the carrier that ran it.
+
+**Seen red before being believed**, each control for its own cause and each red
+read rather than counted:
+
+| perturbation | `algc` | `algvm` |
+| --- | --- | --- |
+| `CarrierWhich` forced to `0` | 41 of 41 pass | **1 of 41** — the right test, `Expected true but got 'false'` |
+| the `try` taken out of `Parcel.Run` | **1 of 41** — `out of the work` escapes | **1 of 41**, same test, same message |
+| a joined slot never freed | 41 of 41 pass | **1 of 41** — `Expected '2' but got '3'` |
+
+⚠️ **THE FIRST ROW IS THE ONE THAT WAS WORTH THE TROUBLE, AND IT ANSWERS A
+QUESTION THE COUNT CANNOT.** The suite reads **41 of 41 on both processors**
+whether the machine ran the work on a carrier or took the refusal branch, which
+is this file's own unreadable green exactly. `algc` staying green while `algvm`
+goes red on that assertion is what proves the two branches are the two branches.
+
+⚠️ **A fourth control failed for the wrong reason first**, and it is recorded
+because it is L-11's shape found here rather than read about: the catcher
+perturbation came back `Uncaught: Expect expression!` on both processors, which
+is a **syntax error** — the marker had been written `/* … */`, and Algol-24 has
+no block comment. A red for the wrong cause reads exactly like a red for the
+right one. Re-run with `//` before any of it counted.
+
+⚠️ **The carrier tests do NOT skip under the tree walker.** Each branches on
+`CarriersRunWork ()` and the refusing branch asserts the **refusal** —
+`CarrierCanRun` answers 0 and the parcel never ran — rather than asserting
+nothing. A skip is a green that cannot fail; an asserted refusal can be seen
+red, and row one above is where it was.
+
+**What level 3 still owes**, none of it started:
+
+| | |
+| --- | --- |
+| the queue | a shared runnable queue over park, unpark and interlocked compare-exchange. §2 settled that it is this library's **because** it can be written in Algol-24 |
+| the interlocked cell | still not a Pointer this library hands out, per the section above; the shape is not decided |
+| wiring | `Spawn`, `RunThreads` and `Thread` actually reaching a carrier, and `Synchronize`/`Queue` meaning what §3 says they become |
+| migration | refusable per thread, which §7 already requires and nothing yet implements |
+
+⚠️ **The queue is where `carrier var`'s nil-initializer hazard lands**, and it
+is worth writing down before it is met: an initializer runs on whichever
+carrier loaded the unit, so every other carrier's copy is `nil` until something
+assigns it. The core lost an afternoon to `carrier var Live := True;` reading
+as `nil`, hence falsey, hence a loop that ran no iterations and **reported
+success**. A carrier given work of its own needs its state built on that
+carrier before the work starts.
+
 ## Appendix: how this was gathered
 
 Line references were read from this repository on 2026-12-12 and the static
