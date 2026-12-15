@@ -438,6 +438,28 @@ declaration to fit what libm happens to offer. `Trunc` is the worked case: libm'
   `1492` — so the first failure had two causes at once and the wrong one was the
   more obvious. The test now reads the expected figure off one job and asserts
   the others match it, which cannot be wrong by arithmetic.
+- ⚠️ **THE CARRIER PRIMITIVES' SIGNATURES ARE IN `algol.h`, AND HAND-WRITING THEM
+  FROM A DESCRIPTION COST A DAY'S LATENT H-1.** `algol.h` — the header this
+  library already copies to compile a program, so reading it is not reading the
+  compiler's sources — declares `int32_t alg_carrier_enter(void)`,
+  `void alg_carrier_leave(int32_t)`, `int32_t alg_carrier_call(int64_t)`,
+  `int32_t alg_carrier_runnable(int64_t)`, `void alg_carrier_blocking(int32_t)`
+  and the three interlocked. `threadsffi.c` declared four of them by hand and got
+  **three wrong**: `enter` as `int64_t`, `leave` taking `int64_t`, and the
+  **handle narrowed to 32 bits** in both `call` and `runnable`.
+  ⚠️ **AND NONE OF IT SHOWED UNTIL A NEGATIVE CAME BACK.** `enter` answered only
+  small positive slots while a build without carriers **raised**, so the wrong
+  width was indistinguishable from the right one — the upper half zero either
+  way. 0.8.3 made that refusal a `-2`, and the same declaration then answered
+  **4294967294**, which is `>= 0`, so the gate written specifically to stop a
+  carrier starting in a build that has none **passed**, threads were created, and
+  the suite faulted at its 25th test. Measured three ways through one symbol: as
+  `int32_t` **-2**, as `int` **-2**, as `int64_t` **4294967294**. That is H-1's
+  whole shape — not an error, a plausible wrong number — and the only reason it
+  was found is that the fault was deterministic. ⚠️ **A leave must also be
+  guarded**: three places here called `alg_carrier_leave` on whatever `enter`
+  answered, which on a refusal gives back a slot that was never taken.
+  **So: read `algol.h` for a runtime signature rather than writing one down.**
 - ⚠️ **A RAISE BETWEEN AN ENTER AND A LEAVE LOSES THE LEAVE, AND A LOST LEAVE
   STOPS THE WORLD — MEASURED HERE, NOT INFERRED.** A scratch carrier that
   registers and then returns *without* leaving, which is what any raise between
@@ -1215,10 +1237,10 @@ here spawns a **fresh program**, never forks.
 | `file` | whole-file: `ReadAll`, `WriteAll`, `AppendAll`, `ReadLines`, `WriteLines`, `Exists`, `IsDirectory`, `FileSize`, `Erase`, `Rename`, `CopyFile`; streaming: the `InFile` reader (`ReadLine`, `AtEnd`, `ReadBytes`) and the `OutFile` writer (`Write`, `WriteLine`, `WriteBytes`, `Flush`) with `AppendFile` inheriting it, each with `Position`, `Seek`, `Size` and an idempotent `Close`, no free-function aliases on any of them; `RecordFile` indexes fixed-width records by number — Turbo Pascal's `file of Record` with the width given rather than computed; directories through the `Directory` iterator and `Entries`, paths through `SplitPath` (answering a `PathParts`) and `FullPath`, which need no C at all; `fileffi.c` is C99 plus POSIX `dirent`, which mingw-w64 also ships — so it still cross-compiles for Windows | 43 | complete |
 | `strings` | `Trim`, `Upper`, `Lower`, `Repeat`, `Split`, `Join`, `Delete`, `Insert`, `Replace` — every one an `extension`, so each may be written `Trim (S)` or `S.Trim ()`; `Join`'s receiver is a List rather than a String; ASCII-only case, `Delete` and `Insert` total over any index, no C at all | 48 | complete |
 | `time` | `Now`, `UtcNow`, `At`, `UtcAt` answering a `DateTime` with `Text`; `UtcOffset`, `IsDaylightSaving`; `timeffi.c` is C89 `localtime_r`. `GetDate`/`GetTime`'s four `var` parameters become one returned object; `SetDate`/`SetTime` are absent, needing root | 9 | complete |
-| `threads` | virtual threads over the 0.7.0 coroutines, with the scheduler here: the `Thread` class (`Execute`, `Start`, `Terminate`/`Terminated`, `WaitFor`, `Finished`, `Synchronize`, `Queue`), `Spawn`, `Sleep`, `RunThreads`, `CriticalSection` (`Enter`, `TryEnter`, `Leave`) and a manual-reset `Gate` (`Signal`, `Reset`, `WaitFor`); one carrier, so nothing blocks and everything that waits gives way; `threadsffi.c` was **one** function, a nap, and now also carries the OS carrier layer -- `here`, `can_run`, `start`, `done`, `join`, `which` over `Handoff` and `alg_carrier_call`, a 32-slot table claimed by compare-exchange, and a **carrier pool** -- `start`, `submit`, `ran`, `queued`, `stop`, `which` over a 256-handle ring behind a mutex and a condition variable whose wait is declared blocking -- and **interlocked cells** addressed by index, `new`/`free`/`read`/`add`/`claim`/`swap` over a table of 256, `claim` being a compare-exchange so a thread can be owned by exactly one carrier; with a private `Parcel` in the unit so that what is parked is a catcher and never a consumer's body | 52 | complete |
+| `threads` | virtual threads over the 0.7.0 coroutines, with the scheduler here: the `Thread` class (`Execute`, `Start`, `Terminate`/`Terminated`, `WaitFor`, `Finished`, `Synchronize`, `Queue`), `Spawn`, `Sleep`, `RunThreads`, `CriticalSection` (`Enter`, `TryEnter`, `Leave`) and a manual-reset `Gate` (`Signal`, `Reset`, `WaitFor`); one carrier, so nothing blocks and everything that waits gives way; `threadsffi.c` was **one** function, a nap, and now also carries the OS carrier layer -- `here`, `can_run`, `start`, `done`, `join`, `which` over `Handoff` and `alg_carrier_call`, a 32-slot table claimed by compare-exchange, and a **carrier pool** -- `start`, `submit`, `ran`, `queued`, `stop`, `which` over a 256-handle ring behind a mutex and a condition variable whose wait is declared blocking -- and **interlocked cells** addressed by index, `new`/`free`/`read`/`add`/`claim`/`swap` over a table of 256, `claim` being a compare-exchange so a thread can be owned by exactly one carrier; with a private `Parcel` in the unit so that what is parked is a catcher and never a consumer's body | 53 | complete |
 | `dos` | `DiskFree`, `DiskSize` by path rather than drive number and unbounded rather than `LongInt`; `GetEnv`, `HasEnv`, `Environment` answering a List, `EnvName`/`EnvValue`; `Exec` through `posix_spawn` with an argument List and **no shell**; `dosffi.c` is POSIX, not C99 | 14 | complete |
 
-The Tests column is the unit's own `test` blocks, 640 in all — counted with
+The Tests column is the unit's own `test` blocks, 641 in all — counted with
 `grep -c "^test '"`, every one being top-level and single-quoted. `threads`
 added 34 of them on 2026-12-13, the last being the regression test for a
 liveness bug of its own that v0.4.0 shipped — see `NOTES-THREADS.md` §5c.
@@ -1416,7 +1438,7 @@ a line added to their own program's output. Advice, not a floor.
 
 The twelve units other than `reflect` are verified working on **0.2.4**,
 **0.3.0**, **0.3.1**, **0.3.2**, **0.4.1**, **0.6.0**, **0.6.1**, **0.7.0**,
-**0.7.1**, **0.7.2**, **0.7.3**, **0.7.4**, **0.7.7**, **0.8.0**, **0.8.1** and **0.8.2**, which is current — 0.3.0 unified
+**0.7.1**, **0.7.2**, **0.7.3**, **0.7.4**, **0.7.7**, **0.8.0**, **0.8.1**, **0.8.2** and **0.8.3**, which is current — 0.3.0 unified
 Char and String equality and broke nothing here, because this library had
 worked around the seam at 44 sites rather than being bitten by it a fifth time;
 0.3.1 added reflection; 0.3.2 closed **L-4, L-5 and L-6**, emptying

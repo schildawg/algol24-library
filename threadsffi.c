@@ -176,10 +176,30 @@ struct alg_carrier_slot
 
 static struct alg_carrier_slot alg_carriers[ALG_CARRIERS_MAX];
 
-static int32_t (*alg_call_fn)     (int32_t) = NULL;
-static int32_t (*alg_runnable_fn) (int32_t) = NULL;
-static int64_t (*alg_enter_fn)    (void)    = NULL;
-static void    (*alg_leave_fn)    (int64_t) = NULL;
+/* The runtime's carrier primitives are THIRTY-TWO BIT and these declarations
+ * said otherwise for a day.
+ *
+ * `alg_carrier_enter` answered only small positive slots while a build without
+ * carriers RAISED, so a 64-bit declaration was indistinguishable from a correct
+ * one -- the upper half being zero either way. When the raise became a `-2`
+ * instead, the same declaration answered **4294967294**, which is `>= 0`, so
+ * every guard here that asks whether registering succeeded said yes. Measured
+ * three ways through one symbol: as `int32_t` **-2**, as `int` **-2**, as
+ * `int64_t` **4294967294**. That is `CLAUDE.md`'s own H-1 exactly -- a
+ * mismatched foreign signature is not an error, it is a plausible wrong number.
+ *
+ * AND THE WIDTHS WERE PUBLISHED ALL ALONG. `algol.h` -- the header this
+ * library already copies to compile a program -- declares every one of them:
+ * `int32_t alg_carrier_enter(void)`, `void alg_carrier_leave(int32_t)`,
+ * `int32_t alg_carrier_call(int64_t)` and `int32_t alg_carrier_runnable(int64_t)`.
+ * These four were hand-written from a description instead, which also had the
+ * HANDLE narrowed to 32 bits in two of them -- latent only because a handle is
+ * small today. A signature that exists in a header is not a thing to infer.
+ */
+static int32_t (*alg_call_fn)     (int64_t) = NULL;
+static int32_t (*alg_runnable_fn) (int64_t) = NULL;
+static int32_t (*alg_enter_fn)    (void)    = NULL;
+static void    (*alg_leave_fn)    (int32_t) = NULL;
 
 /* Looks one runtime name up, by the same route `alg_blocking` uses. */
 static void *alg_runtime_symbol (const char *name)
@@ -221,9 +241,19 @@ static int alg_carrier_resolve (void)
  */
 static void alg_carrier_body (struct alg_carrier_slot *slot)
 {
-    int64_t which = alg_enter_fn ();
+    int32_t which = alg_enter_fn ();
 
     atomic_store (&slot->which, (long) which);
+
+    if (which < 0)
+    {
+        /* Registering was refused, so no work is run and nothing is given
+         * back. The status carries the refusal for the caller to read. */
+        atomic_store (&slot->status, (int) which);
+        atomic_store (&slot->state, 2);
+        return;
+    }
+
     atomic_store (&slot->status, (int) alg_call_fn (slot->handle));
 
     alg_leave_fn (which);
@@ -268,7 +298,7 @@ static void *alg_carrier_trampoline (void *arg)
  */
 int64_t alg_libthreads_carrier_here (void)
 {
-    int64_t which;
+    int32_t which;
 
     if (!alg_carrier_resolve ())
     {
@@ -276,9 +306,17 @@ int64_t alg_libthreads_carrier_here (void)
     }
 
     which = alg_enter_fn ();
+
+    /* A refusal is answered, not entered, so there is nothing to give back.
+     * Leaving a slot that was never taken is how this went wrong once. */
+    if (which < 0)
+    {
+        return (int64_t) which;
+    }
+
     alg_leave_fn (which);
 
-    return which;
+    return (int64_t) which;
 }
 
 /* Whether a carrier on this processor could run the work at this handle.
@@ -451,6 +489,15 @@ int64_t alg_libthreads_carrier_which (int64_t slot)
 #define ALG_POOL_QUEUE 256
 #define ALG_POOL_MAX    16
 
+/* One pool carrier.
+ *
+ * `which` is atomic for the same reason `alg_carrier_slot`'s is: the worker
+ * writes it and the calling execution reads it through `pool_which`, with
+ * nothing ordering the two. It was a plain `int64_t` here when this struct was
+ * written, because the pool was added after the single-carrier path and did not
+ * inherit its care -- found by asking the core's own question of this file,
+ * whether anything here was written while one carrier ran at a time.
+ */
 struct alg_pool_worker
 {
 #ifdef _WIN32
@@ -458,8 +505,8 @@ struct alg_pool_worker
 #else
     pthread_t thread;
 #endif
-    int64_t   which;
-    int       live;
+    atomic_llong which;         /* the carrier slot the runtime gave it */
+    int          live;
 };
 
 static struct alg_pool_worker alg_pool_workers[ALG_POOL_MAX];
@@ -560,7 +607,14 @@ static void alg_pool_body (struct alg_pool_worker *worker)
 {
     int32_t handle;
 
-    worker->which = alg_enter_fn ();
+    int32_t which = alg_enter_fn ();
+
+    atomic_store (&worker->which, (long long) which);
+
+    if (which < 0)
+    {
+        return;
+    }
 
     while ((handle = alg_pool_take ()) != 0)
     {
@@ -572,7 +626,7 @@ static void alg_pool_body (struct alg_pool_worker *worker)
         atomic_fetch_add (&alg_pool_ran, 1);
     }
 
-    alg_leave_fn (worker->which);
+    alg_leave_fn (which);
 }
 
 #ifdef _WIN32
@@ -626,7 +680,7 @@ int64_t alg_libthreads_pool_start (int64_t count)
 
     for (i = 0; i < (int) count; i += 1)
     {
-        alg_pool_workers[i].which = -1;
+        atomic_store (&alg_pool_workers[i].which, -1);
         alg_pool_workers[i].live  = 1;
 
 #ifdef _WIN32
@@ -775,7 +829,7 @@ int64_t alg_libthreads_pool_which (int64_t n)
         return -1;
     }
 
-    return alg_pool_workers[n].which;
+    return (int64_t) atomic_load (&alg_pool_workers[n].which);
 }
 
 /* ------------------------------------------------ interlocked cells ----- */

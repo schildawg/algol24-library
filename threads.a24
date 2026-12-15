@@ -3021,3 +3021,141 @@ begin
         CellFree (C);
     end
 end
+
+/// A job that meets a set of literals for the first time, gated so that every
+/// carrier meets each of them at once.
+///
+/// This exists for a fault outside this library: the core's literal intern
+/// table was unguarded and reallocs, so two carriers meeting a literal neither
+/// had interned yet could have one grow the array while the other read it. The
+/// window is a literal's FIRST encounter only, which is the shape that survives
+/// testing and then fails when several carriers start together, so a test for
+/// it has to make the first encounters simultaneous rather than merely frequent.
+private class LiteralJob;
+var
+    /// The cell the jobs gather at before any of them evaluates a literal.
+    Gate : Integer;
+
+    /// How many have to arrive before the gate opens.
+    Expect : Integer;
+
+    /// The total length of every literal below, and 0 until it has run.
+    Total : Integer;
+
+begin
+    constructor Init (Gate : Integer, Expect : Integer);
+    begin
+        this.Gate := Gate;
+        this.Expect := Expect;
+        this.Total := 0;
+    end
+
+    /// Waits for every other job, then evaluates twenty-four literals none of
+    /// them has touched before and adds up their lengths.
+    procedure Run ();
+    begin
+        CellAdd (this.Gate, 1);
+
+        var Waits := 0;
+        while CellRead (this.Gate) < this.Expect and Waits < 1000 do
+        begin
+            Nap (1);
+            Waits := Waits + 1;
+        end
+
+        var Sum := 0;
+
+        Sum := Sum + 'carrier literal one'.Length;
+        Sum := Sum + 'carrier literal two'.Length;
+        Sum := Sum + 'carrier literal three'.Length;
+        Sum := Sum + 'carrier literal four'.Length;
+        Sum := Sum + 'carrier literal five'.Length;
+        Sum := Sum + 'carrier literal six'.Length;
+        Sum := Sum + 'carrier literal seven'.Length;
+        Sum := Sum + 'carrier literal eight'.Length;
+        Sum := Sum + 'carrier literal nine'.Length;
+        Sum := Sum + 'carrier literal ten'.Length;
+        Sum := Sum + 'carrier literal eleven'.Length;
+        Sum := Sum + 'carrier literal twelve'.Length;
+        Sum := Sum + 'carrier literal thirteen'.Length;
+        Sum := Sum + 'carrier literal fourteen'.Length;
+        Sum := Sum + 'carrier literal fifteen'.Length;
+        Sum := Sum + 'carrier literal sixteen'.Length;
+        Sum := Sum + 'carrier literal seventeen'.Length;
+        Sum := Sum + 'carrier literal eighteen'.Length;
+        Sum := Sum + 'carrier literal nineteen'.Length;
+        Sum := Sum + 'carrier literal twenty'.Length;
+        Sum := Sum + 'carrier literal twenty one'.Length;
+        Sum := Sum + 'carrier literal twenty two'.Length;
+        Sum := Sum + 'carrier literal twenty three'.Length;
+        Sum := Sum + 'carrier literal twenty four'.Length;
+
+        this.Total := Sum;
+    end
+end
+
+test 'Literals Met For The First Time By Several Carriers At Once Agree';
+begin
+    var G := CellNew (0);
+    AssertTrue (G >= 0);
+
+    try
+        if not CarriersRunWork () then
+        begin
+            // On one carrier the same literals still have to measure the same,
+            // which is what makes this branch an assertion rather than a skip.
+            var Solo := LiteralJob (G, 1);
+            Solo.Run ();
+
+            AssertTrue (Solo.Total > 0);
+            Exit;
+        end
+
+        AssertEqual (8, PoolStart (8));
+
+        try
+            var Jobs := [];
+
+            for var I := 1; I <= 8; I := I + 1 do
+            begin
+                var J := LiteralJob (G, 8);
+                Jobs.Add (J);
+
+                var P := Parcel (J.Run);
+                AssertEqual (0, PoolSubmit (Handoff (P.Run)));
+            end
+
+            var Polls := 0;
+            while PoolRan (0) < 8 and Polls < 900 do
+            begin
+                Nap (10);
+                Polls := Polls + 1;
+            end
+
+            AssertEqual (8, PoolRan (0));
+
+            // Nothing raised, and nothing crashed: a torn interning answers a
+            // String pointing at nothing rather than a wrong number, so the
+            // suite surviving this test is part of what it measures.
+            AssertEqual (0, PoolRan (1));
+
+            // Derived from one job rather than written down, a hand-computed
+            // figure having been wrong twice in this file's own history.
+            var Expected := Jobs[0].Total;
+            AssertTrue (Expected > 0);
+
+            for var J in Jobs do
+            begin
+                AssertEqual (Expected, J.Total);
+            end
+
+            // And all eight really did gather before any literal was touched,
+            // which is what makes these first encounters simultaneous.
+            AssertEqual (8, CellRead (G));
+        finally
+            PoolStop ();
+        end
+    finally
+        CellFree (G);
+    end
+end
