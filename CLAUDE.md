@@ -461,6 +461,37 @@ declaration to fit what libm happens to offer. `Trunc` is the worked case: libm'
   print what it claims. ⚠️ **A per-item timeout does not bound the run**: 130
   examples at 60 s is over two hours, which is why the control was stopped
   rather than waited out.
+- ⚠️ **READ THE DECLARATION THAT ALREADY EXISTS, WHEREVER IT LIVES — THREE
+  HAND-WRITTEN SIGNATURES IN ONE DAY IS A HABIT AND NOT A LAPSE.** The rule
+  below says to read `algol.h` for a runtime signature, and that was too narrow.
+  The third instance had no header in it at all: a probe here was written as
+  `function Stamp () : String` against `test.sh`'s own
+  `function Stamp (Into : Pointer, Max : Integer) : Integer` over
+  `int64_t alg_libmath_build_stamp (void *out, int64_t max)` — no parameters
+  against two, a String against an integer. It answered
+  `Uncaught: The program faulted.`, **and the correct declaration was in this
+  repository, in the file being edited, ten lines away.** H-1 does not care where
+  the right spelling was kept. ⚠️ **AND IT WAS REPORTED AS AN ANOMALY BEFORE IT
+  WAS DIAGNOSED**, which cost the core a wrong explanation of their own — they
+  offered the `bin` versus `libexec` wrapper, a true fact about kegs that did not
+  apply, because the copy had come from `libexec` all along. **A fault in
+  scratch code is this library's until measured otherwise**, and four variations
+  (two names, `ALGOL24_LIB` set, the program copied local) ruled out everything
+  except the signature.
+- ⚠️ **AND A GUESS ABOUT SOMEBODY ELSE'S INTERNALS IS NOT THE SAME AS A GUESS
+  ABOUT YOUR OWN INSTRUMENT.** Five inferences from here were overturned by the
+  core while the measurements under them held, and every one was about the
+  runtime's insides: the carrier widths, who owed an action on them, what the
+  probe's `0` meant, and a guard that could not have fired. What was *right* in
+  the same period was all about this library's own instruments — that the climb
+  rather than the refusal was L-14's finding, that a fault seen once in three
+  belonged in its own paragraph rather than folded into a count, and that a
+  reproduction which will not transfer makes the difference between the two
+  programs the evidence. ⚠️ **So the answer is not to stop reasoning about
+  mechanism** — that was proposed here and the core refused it, correctly, since
+  two of those three were mechanism judgements and keeping the fault separate is
+  what found a second defect. **Mark which side of the boundary a guess is
+  about**, and offer one about the runtime as a question rather than a finding.
 - ⚠️ **THE CARRIER PRIMITIVES' SIGNATURES ARE IN `algol.h`, AND HAND-WRITING THEM
   FROM A DESCRIPTION COST A DAY'S LATENT H-1.** `algol.h` — the header this
   library already copies to compile a program, so reading it is not reading the

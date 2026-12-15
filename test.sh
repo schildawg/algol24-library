@@ -76,7 +76,13 @@ case "$(head -1 "$PROCESSOR_PATH")" in
         ;;
 esac
 
-UNDER_TEST=./.$PROCESSOR-under-test
+# The copy is named after the processor's BASENAME, because ALGOL24_PROCESSOR
+# may be an absolute path and not a name on the PATH -- which is how a
+# prerelease is driven: the core stages built binaries in a directory and this
+# script runs one of them beside the local shims, with nothing installed and no
+# tap involved. A path was accepted here and then used verbatim in the copy's
+# name, which failed as `././private/tmp/.../algc-under-test`.
+UNDER_TEST=./.$(basename "$PROCESSOR")-under-test
 cp "$PROCESSOR_PATH" "$UNDER_TEST"
 # ⚠️ And assert the copy really did reach the local shims, so that this cannot
 # go quietly back to testing the installed ones. build.sh stamps the current

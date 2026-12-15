@@ -134,6 +134,41 @@ by running nothing; `Uncaught: The program faulted.` is something else, it
 appeared once in three runs, and it is recorded here unexplained rather than
 folded into the count.
 
+⚠️ **VERIFIED FIXED AGAINST A STAGED BUILD, AND THE VERIFICATION FOUND A FAULT
+OF THIS LIBRARY'S INSTEAD.** On `~/workspace-copilot/algol24-staged/v0.8.4/` the
+instrument answers **0 every round** where it climbed 11, 22, 33, 44, 55 and then
+refused, with 120 registrations and no refusals; and the 20-round program reads
+**0 wrong of 320** across four runs against 192 wrong and one fault in three.
+⚠️ **But the reading written under that first result was wrong**, and the core
+caught it from the numbers alone: `0` was called evidence that the roster
+recognised an existing occupant, when `alg_carrier_enter` is **idempotent** and
+had always answered a re-entering thread its own slot. Their discriminator — a
+**brand-new** thread must be given 1 — exposed the real state:
+
+| staged v0.8.4, before this library's fix | |
+| --- | --- |
+| main's slot before anything | **0** |
+| a fresh thread, before then after entering | -1 then **1** — the runtime is correct |
+| `carrier_here`'s shape on main, call 1 | answered 0, **main's slot now -1** |
+| a fresh thread afterwards | given **0** — main's own slot, re-issued |
+
+⚠️ **`alg_libthreads_carrier_here` was evicting the main execution from the
+roster**, because `alg_carrier_enter` answers an existing slot rather than
+acquiring one, and the unconditional `alg_carrier_leave (which)` then gave away a
+slot the call never took. `CarriersRunWork` asks once per process and caches the
+verdict, so **main was off the collector's roster from the first `Offload` in any
+program** since that function was written, and a collection does not mark an
+execution that is not on the roster. It also explains this entry's own 0.8.3
+numbers better than its first reading did: call one evicted main and every later
+call allocated fresh, which is the climb.
+
+**Fixed here** by asking `alg_carrier_slot ()` before entering and answering that
+where the thread already holds a slot. Main stays at 0 across ten asks and a
+fresh thread is given 1. ⚠️ **And the guard this library proposed for it would
+not have fired** — `which != carrier_slot` compares equal, the slot being its
+own. The core's answer is to count the pair with a per-thread depth, which lands
+in the dev stream and under which this fix stays correct.
+
 **Why it matters beyond a test suite.** A long-running program that offloads in
 phases — a world loader that starts carriers for a level and stops them between
 levels, which is `prism`'s shape — reaches 64 in its seventh level and then

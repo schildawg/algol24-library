@@ -201,6 +201,7 @@ static int32_t (*alg_call_fn)     (int64_t) = NULL;
 static int32_t (*alg_runnable_fn) (int64_t) = NULL;
 static int32_t (*alg_enter_fn)    (void)    = NULL;
 static void    (*alg_leave_fn)    (int32_t) = NULL;
+static int32_t (*alg_slot_fn)     (void)    = NULL;
 
 /* Looks one runtime name up, by the same route `alg_blocking` uses. */
 static void *alg_runtime_symbol (const char *name)
@@ -225,10 +226,12 @@ static int alg_carrier_resolve (void)
         *(void **) (&alg_runnable_fn) = alg_runtime_symbol ("alg_carrier_runnable");
         *(void **) (&alg_enter_fn)    = alg_runtime_symbol ("alg_carrier_enter");
         *(void **) (&alg_leave_fn)    = alg_runtime_symbol ("alg_carrier_leave");
+        *(void **) (&alg_slot_fn)     = alg_runtime_symbol ("alg_carrier_slot");
     }
 
     return alg_call_fn     != NULL && alg_runnable_fn != NULL
-        && alg_enter_fn    != NULL && alg_leave_fn    != NULL;
+        && alg_enter_fn    != NULL && alg_leave_fn    != NULL
+        && alg_slot_fn     != NULL;
 }
 
 /* What a carrier thread does: register, run the one piece of work, deregister.
@@ -300,16 +303,37 @@ static void *alg_carrier_trampoline (void *arg)
 int64_t alg_libthreads_carrier_here (void)
 {
     int32_t which;
+    int32_t mine;
 
     if (!alg_carrier_resolve ())
     {
         return -1;
     }
 
+    /* ASK WHETHER THIS THREAD IS ALREADY REGISTERED BEFORE ENTERING, because
+     * `alg_carrier_enter` is idempotent: a thread that already holds a slot is
+     * answered that slot rather than given a new one. Leaving it then gives
+     * away a slot this call did not acquire -- and on the main execution that
+     * is main's own, which goes off the collector's roster permanently and is
+     * re-issued to the next fresh thread.
+     *
+     * Measured on 0.8.4: this shape took main's slot from 0 to -1 on its first
+     * call and never returned it, and a fresh thread afterwards was handed
+     * slot 0. It was in every program that reached the carrier path, because
+     * the verdict asks this once per process. A collection does not mark an
+     * execution that is not on the roster.
+     */
+    mine = alg_slot_fn ();
+
+    if (mine >= 0)
+    {
+        return (int64_t) mine;
+    }
+
     which = alg_enter_fn ();
 
     /* A refusal is answered, not entered, so there is nothing to give back.
-     * Leaving a slot that was never taken is how this went wrong once. */
+     * Leaving a slot that was never taken is how this went wrong twice. */
     if (which < 0)
     {
         return (int64_t) which;
