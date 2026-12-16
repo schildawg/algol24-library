@@ -1524,7 +1524,7 @@ both compiled configurations, four sanitizer runs at 0 races, and L-14's own
 instruments, with L-14, L-15 and L-16 closed against it. 0.8.5 bundles library
 **v0.5.0**, which is the release `Offload` first shipped in.
 ⚠️ **AND ON THE MACHINE THAT RECOMMENDATION IS ONLY GOOD FOR A SMALL PROGRAM.**
-With more than 256 globals or constants, `Offload` under `algvm` 0.8.5 crashes:
+With more than 256 constants in one body, `Offload` under `algvm` 0.8.5 crashes:
 `DEFECTS.md` **L-17**, reproduced here and open. Compiled is not affected. Every
 instrument listed above was green with it present, because every carrier test
 here is small.

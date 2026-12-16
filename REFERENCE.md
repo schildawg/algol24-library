@@ -5364,6 +5364,10 @@ re-raising it, a carrier having no caller to raise into.
 `nil`, which is also what it answers for work that ended without raising, so
 the two are told apart by asking `Finished` first.
 
+A body that runs out of stack never finishes, since an overflow cannot be
+caught: `WaitFor` answers False when its time is up, and a compiled program
+ends. Bound the recursion of anything offloaded.
+
 **See also** `Offload`, `CarriersAvailable`, `Thread`
 
 **Example**

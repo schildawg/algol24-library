@@ -748,6 +748,18 @@ the section in a thread and then waited with `Job.WaitFor`, which gives way, so
 the thread was not the one running when the carrier asked. It was caught by
 running the new tests over the old unit. All five are red there now.
 
+### Fault 7 — a job whose body runs out of stack never finishes
+
+**Open.** Measured 2026-12-16 on the machine, on 0.8.5 and staged
+`v0.8.6-dev.1`, and the same in v0.5.0: `WaitFor (5000)` answers False after
+5.00 s, `Finished` stays False, `Failure` is `nil`, and the next job runs.
+
+An overflow cannot be caught, so `Parcel.Run` ends where it happened and never
+sets the cell a `Job` reads. The pool is told, `alg_carrier_call` answering 2, and
+does not pass it on. The fix is to hand the pool the cell with the handle and
+have it mark the job ended, which changes the shim. Compiled, the process dies
+first: `DEFECTS.md` L-18.
+
 ### Fault 5 — a second wall-clock budget, this one in `REFERENCE.md`, and it fired
 
 Found 2026-12-15 on 0.8.2, in `crt.Delay`'s reference example. The example asks

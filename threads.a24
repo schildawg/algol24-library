@@ -960,6 +960,10 @@ end
 /// it is `nil`, which is also what it answers for work that finished without
 /// raising, so the two are told apart by asking `Finished` first.
 ///
+/// A body that runs out of stack never finishes: an overflow cannot be caught,
+/// so `Finished` stays False and `WaitFor` answers False when its time is up.
+/// Compiled, it ends the program. Bound the recursion of anything offloaded.
+///
 /// # Since
 /// 0.8.0
 class Job;
