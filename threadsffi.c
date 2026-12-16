@@ -577,13 +577,11 @@ static void alg_pool_init_once (void)
 static void alg_pool_acquire (void) { EnterCriticalSection (&alg_pool_lock); }
 static void alg_pool_release (void) { LeaveCriticalSection (&alg_pool_lock); }
 
-/* Waits for the queue to change, declaring the span. Called with the lock
- * held, as a condition variable requires. */
+/* Waits for the queue to change. Called with the lock held, as a condition
+ * variable requires, and inside `alg_pool_take`'s blocking span. */
 static void alg_pool_wait (void)
 {
-    alg_blocking (1);
     SleepConditionVariableCS (&alg_pool_wake, &alg_pool_lock, INFINITE);
-    alg_blocking (0);
 }
 
 static void alg_pool_signal (void)    { WakeConditionVariable (&alg_pool_wake); }
@@ -598,9 +596,7 @@ static void alg_pool_release (void) { pthread_mutex_unlock (&alg_pool_lock); }
 
 static void alg_pool_wait (void)
 {
-    alg_blocking (1);
     pthread_cond_wait (&alg_pool_wake, &alg_pool_lock);
-    alg_blocking (0);
 }
 
 static void alg_pool_signal (void)     { pthread_cond_signal (&alg_pool_wake); }
@@ -612,11 +608,18 @@ static void alg_pool_signal_all (void) { pthread_cond_broadcast (&alg_pool_wake)
  * 0 can stand for "nothing" because `Handoff` never answers it -- the core made
  * that guarantee precisely so a cell holding no work cannot name the first
  * thing parked.
+ *
+ * The blocking span goes around the lock and never inside it. Leaving a span
+ * waits for a collection to end, the collection waits for every carrier that is
+ * neither parked nor blocking, and one of those may be in a submit waiting for
+ * this lock: a worker that left the span holding it stopped all three for good.
+ * Nothing in here touches a guest value, so the whole of it may be one span.
  */
 static struct alg_pool_item alg_pool_take (void)
 {
     struct alg_pool_item item = { 0, -1, -1 };
 
+    alg_blocking (1);
     alg_pool_acquire ();
 
     while (alg_pool_count == 0 && !alg_pool_stop)
@@ -632,6 +635,7 @@ static struct alg_pool_item alg_pool_take (void)
     }
 
     alg_pool_release ();
+    alg_blocking (0);
 
     return item;
 }

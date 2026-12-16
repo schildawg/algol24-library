@@ -780,6 +780,32 @@ between one and the next.
 test.** v0.5.1 had passed everything. A lock added inside a lock needs the
 question *what if its holder never comes back?*
 
+### Fault 9 — an idle pool carrier could stop the whole program
+
+**Fixed in v0.5.3; every release with a pool before it has the fault.** Found by
+`prism` (its P-33). Three carriers waited for each other: one collecting and
+waiting for the rest to park; an idle worker, just woken, holding the pool's lock
+while `alg_blocking (0)` waited for that collection to end; and the main carrier
+in a submit, waiting for the lock and so never reaching a safe point.
+
+| `testdata/idle.a24`, compiled, 0.8.7 | v0.5.2 | v0.5.3 |
+| --- | --- | --- |
+| 1,000 jobs | 0 of 6 hung | |
+| 3,000 | 2 of 6 | |
+| 10,000 | 5 of 6 | |
+| 30,000 | 6 of 6 | 0 of 12 |
+
+The blocking span now goes around the lock: all of `alg_pool_take` is one span,
+which it may be because nothing in it touches a guest value. `prism`'s own patch
+let the lock go before leaving the span and works too; this covers Windows in the
+same lines.
+
+⚠️ **Never leave a blocking span holding a lock another carrier can want.**
+Leaving one is a wait. No other shim here does it, checked the same day.
+
+⚠️ **The suite passes 64 of 64 on the broken shim.** What stops is the program
+running the tests, so the check is in `carriers.sh`, with a time limit.
+
 ### Fault 5 — a second wall-clock budget, this one in `REFERENCE.md`, and it fired
 
 Found 2026-12-15 on 0.8.2, in `crt.Delay`'s reference example. The example asks

@@ -1,0 +1,34 @@
+uses threads;
+
+// Short jobs handed to carriers that are mostly idle, each making enough
+// garbage to collect. A carrier woken during a collection must not keep the
+// pool's lock while it waits for that collection to end, or this never
+// finishes. Run by carriers.sh, which puts a limit on it. From prism's P-33.
+
+procedure Litter ();
+begin
+    var Kept := [];
+
+    for var K := 0; K < 3000; K := K + 1 do Kept.Add ([K, K + 1.5]);
+end
+
+var Many := Val (ParamStr (1)) as Integer;
+var Out := [];
+
+for var N := 0; N < Many; N := N + 1 do
+begin
+    while Out.Length >= 4 do
+    begin
+        var Left := [];
+
+        for var J in Out do if not J.Finished () then Left.Add (J);
+
+        Out := Left;
+    end
+
+    Out.Add (Offload (Litter));
+end
+
+for var J in Out do J.WaitFor (60000);
+
+WriteLn (Str (Many) + ' jobs');

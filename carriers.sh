@@ -86,5 +86,24 @@ for BUILD in with without; do
     esac
 done
 
+# ⚠️ A deadlock cannot be a test block: what stops is the program running the
+# tests. So it is a program of its own with a limit on it. 30,000 jobs hung 6
+# runs of 6 on library v0.5.2, where 1,000 hung none; a sound run takes about 8 s.
+# Not under TSan, which is too slow for a limit to mean anything.
+if [ -z "$TSAN" ] && [ "$UNIT" = "threads.a24" ]; then
+    mkdir "$WORK/idle"
+    "$PROCESSOR_PATH" --compile --out="$WORK/idle" testdata/idle.a24
+    cp ./*ffi.so "$WORK/idle"/
+    $CC $FLAGS -DALG_FFI -DALG_CARRIERS -o "$WORK/idle/idle" "$WORK/idle"/*.c -lffi -lm -lpthread
+    OUT=$(cd "$WORK/idle" && perl -e 'alarm shift; exec @ARGV' "${IDLE_SECONDS:-60}" ./idle 30000 2>&1) || true
+
+    if [ "$OUT" = "30000 jobs" ]; then
+        echo "  idle carriers and collections: ended"
+    else
+        echo "  idle carriers and collections: DID NOT END: $OUT"
+        FAILED=1
+    fi
+fi
+
 [ "$FAILED" = "0" ] || { echo "carriers.sh: a compiled configuration is not green" >&2; exit 1; }
 echo "carriers.sh: $UNIT green compiled both ways${TSAN:+, no races}"
