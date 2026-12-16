@@ -1471,7 +1471,7 @@ it wrong.** `reflect` calls the reflection built-ins and nothing else does, so:
 
 | | needs |
 | --- | --- |
-| a consumer of `threads` | **0.7.0**, and **0.8.1** for anything on a carrier |
+| a consumer of `threads` | **0.7.0**, and **0.8.1** for anything on a carrier — **0.8.5** recommended for `Offload` |
 | a consumer of `file` or `graph` | **0.6.0** |
 | a consumer of `reflect` | **0.3.1** |
 | any other unit | **0.1.6** |
@@ -1501,8 +1501,14 @@ in units and in `REFERENCE.md` examples. 0.3.1 is where `Fields`, `TypeOf`,
 **not** use `New`, so L-6 never applied to it, and claiming 0.3.2 on its
 account would be wrong.
 
-⚠️ **FOR `Offload`, RECOMMEND THE RELEASE AFTER 0.8.4, AND SAY WHY RATHER
-THAN NAME A NUMBER THAT DOES NOT EXIST YET.** The floor for anything on a carrier
+⚠️ **FOR `Offload`, RECOMMEND 0.8.5 — WHICH THIS PARAGRAPH CALLED "THE RELEASE
+AFTER 0.8.4" UNTIL IT WAS ON THE TAP AND MEASURED.** Named on 2026-12-15 once the
+tapped build passed every instrument here: fourteen units on both processors,
+both compiled configurations, four sanitizer runs at 0 races, and L-14's own
+instruments, with L-14, L-15 and L-16 closed against it. 0.8.5 bundles library
+**v0.5.0**, which is the release `Offload` first shipped in.
+⚠️ **What follows is kept as written, because the discipline in it is the
+point:** The floor for anything on a carrier
 is **0.8.1**, where the leave-side deadlock closed and carriers work at all. But
 the tapped **0.8.4** carries two carrier defects whose fixes are, as of library
 v0.5.0, only in the core's staged builds: `DEFECTS.md` **L-15**, under which
@@ -1532,7 +1538,7 @@ a line added to their own program's output. Advice, not a floor.
 
 The twelve units other than `reflect` are verified working on **0.2.4**,
 **0.3.0**, **0.3.1**, **0.3.2**, **0.4.1**, **0.6.0**, **0.6.1**, **0.7.0**,
-**0.7.1**, **0.7.2**, **0.7.3**, **0.7.4**, **0.7.7**, **0.8.0**, **0.8.1**, **0.8.2** and **0.8.3**, which is current — 0.3.0 unified
+**0.7.1**, **0.7.2**, **0.7.3**, **0.7.4**, **0.7.7**, **0.8.0**, **0.8.1**, **0.8.2**, **0.8.3**, **0.8.4** and **0.8.5**, which is current — 0.3.0 unified
 Char and String equality and broke nothing here, because this library had
 worked around the seam at 44 sites rather than being bitten by it a fifth time;
 0.3.1 added reflection; 0.3.2 closed **L-4, L-5 and L-6**, emptying

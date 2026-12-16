@@ -14,332 +14,6 @@ Three kinds of thing, and the distinction matters:
 
 ## Defects
 
-### L-15 — the C back end holds short-circuit operands in file-scope statics, which two carriers race
-
-**Status:** ⚠️ **CONFIRMED BY THE CORE FROM THEIR OWN SOURCE AND FIXED IN A
-STAGED BUILD** — `v0.8.5-dev.2`, commit `2b69205`, verified here. Open until a
-release carries it. Found 2026-12-15 on the tapped **0.8.4**, compiled with
-`-DALG_CARRIERS`, under ThreadSanitizer.
-
-⚠️ **IT IS A WRONG ANSWER AND NOT MERELY A REPORTABLE RACE, WHICH IS THE CORE'S
-MEASUREMENT RATHER THAN THIS FILE'S.** They drove the real emitted expression
-from two carriers rather than trusting the warning, and
-`100 < 10 and 1 < 10` answered **true**:
-
-| rounds | times the short-circuiting side answered `true` |
-| --- | --- |
-| 80,243,902 | **226** |
-| 79,569,155 | **108** |
-| 79,444,459 | **94** |
-
-Only the short-circuiting side can be wrong, being the only path that reads the
-slot for its answer. The emitter's own doc said *"each occurrence gets its own
-slot, so nesting cannot make two share one"* — true about nesting and silent
-about threads, which is this file's recurring shape: a comment correct when
-written and never re-read against what changed.
-
-⚠️ **AND THE FIRST FIX COST 60%, WHICH IS WHY THE SHAPE OF ONE MATTERS.** One
-thread-local per occurrence took their self-compile from 4.47–4.56 s to
-**7.08–7.10**, because a thread-local costs a descriptor lookup and a function
-with six short-circuits paid six. What shipped is one per-carrier **array** per
-file — one lookup the C compiler hoists — measured 4.40–4.61, the band before
-the fix. The eleven `or_0`–`or_10` below are now `or_slots[11]`.
-
-**Verified here against the staged build**, by the same instrument that found
-it, which is the discrimination rather than a bare green:
-
-| ThreadSanitizer races naming | tapped 0.8.4 | staged dev.2 |
-| --- | --- | --- |
-| `m_cellclaimer_run_0` / `m_literaljob_run_0` — the generated statics | **4** | **0** |
-| `alg_handoff` / `alg_carrier_call` — the handoff table, **L-16** | 7 | 5 |
-| total | 11 | 5 |
-
-and the emitted C now declares `static ALG_PER_CARRIER Value or_slots[11];` with
-**zero** of the old per-occurrence statics. ⚠️ **Read from the EMITTED C, which is
-an artifact in this repository's own build directory rather than the compiler's
-sources** — so the mechanism below is measured here and is not an inference
-about the runtime's insides.
-
-`and` and `or` yield an operand [EXP-010], and the back end materialises that
-operand into a **file-scope static**. One emitted file carries eleven of them:
-
-```console
-$ grep -nE '^static Value [a-z]+_[0-9]+;' threads.c
-100:static Value or_0;
-104:static Value or_1;
-...
-220:static Value or_10;
-total: 11
-```
-
-So every `and` or `or` in a program writes a global, and two carriers evaluating
-one at the same time write the same global.
-
-**Measured, with both stacks naming two pool carriers:**
-
-```console
-WARNING: ThreadSanitizer: data race
-  Write of size 8 at 0x0001027120c8 by thread T31:
-    #0 m_cellclaimer_run_0 threads.c:5696
-    ...
-    #7 alg_carrier_call algol.c:9123
-    #8 alg_pool_trampoline threadsffi.c:666
-  Previous write of size 8 at 0x0001027120c8 by thread T29:
-    #0 m_cellclaimer_run_0 threads.c:5696
-    ... identical
-  Location is global 'or_6.0'
-```
-
-⚠️ **`Location is global` is the whole finding.** The source at that line is
-`while CellRead (this.Gate) < this.Expect and Waits < 1000 do`, whose operands
-are a field of `this` and a local — nothing shared. The shared thing is the
-compiler's temporary, and this library declares no global of that name.
-
-**Eleven races in the run, of which four name this shape** and seven name
-`alg_handoff` against `alg_carrier_call` on the handoff table, where the main
-thread's side reports `(mutexes: write M0)` and the carrier's side does not —
-that second group is the runtime's and is reported as data rather than
-diagnosed here.
-
-⚠️ **AND ALL 58 TESTS PASSED IN THE SAME RUN.** The race is silent: the
-sanitizer is the only thing that saw it, which is why it survived twenty clean
-repetitions on the machine and four configurations of the suite. A green is not
-evidence of the absence of a race, and this is the sharpest instance of that
-rule this repository has met.
-
-**Why it is larger than its own measurement.** `and` and `or` are ordinary
-operators. Any guest code reaching a carrier may use one, so this is not
-specific to a test fixture; it is specific to **compiled code running on more
-than one carrier**, which is exactly what level 3 exists for. `threads.a24`
-alone emits eleven of these statics.
-
-### L-16 — `alg_carrier_call` touches the handoff table without its lock
-
-**Status:** open until a release carries it. **Fixed in staged
-`v0.8.5-dev.3`, commit `334dd13`, and verified here** by the instrument that
-found it. Found 2026-12-15 on the tapped **0.8.4** under ThreadSanitizer.
-
-| `carriers.sh` with `TSAN=1`, carriers on | races |
-| --- | --- |
-| tapped 0.8.4 — **the red control** | **10**, and the script fails |
-| staged dev.3, four runs | **0**, **0**, **0**, **0** |
-| tapped 0.8.4, carriers **off** — the other control | **0** |
-
-⚠️ **The script's zero means something only because its ten does.** It is new
-today, and a race gate that has never reported a race is a green that cannot
-fail; run against a release known to race it reports ten and refuses, so its
-silence on dev.3 is a reading. The carriers-off row is the second control: the
-same build without the switch reports nothing, which is what puts every one of
-the ten on the carriers. Four runs rather than one because a sanitizer reports
-only interleavings that happened.
-
-The full series across the three builds, by which reports went away rather than
-by how many:
-
-| races naming | 0.8.4 | dev.2 | dev.3 |
-| --- | --- | --- | --- |
-| the generated statics, **L-15** | 4 | **0** | 0 |
-| the handoff table, **L-16** | 7 | 5 | **0** |
-
-The core's repair copies the work out under the lock and leaves the slot live,
-because the machine's entry asks for the work by the same handle, then releases
-it after; the lock is a leaf, taken while holding no other. Their measurement:
-six races before, none after, over 566,105 handoffs.
-
-Seven of the eleven races in this library's first sanitizer run named
-`alg_handoff` against `alg_carrier_call`. ⚠️ **The asymmetry is the readable
-part**: the main thread's side reports `(mutexes: write M0)` and the carrier's
-side reports none.
-
-The core confirmed it from their source rather than from this report, and
-corrected a claim of theirs in doing so — they had said the carrier paths were
-TSan-clean at 0.8.4, where what they had exercised was enter, leave, the churn
-and collection, **not the handoff path**. `alg_carrier_call` reads the live flag,
-reads the work and clears the flag at four sites with no `handoff_enter()`,
-where `alg_handoff` and `handoff_forget` both take it.
-
-⚠️ **Why it is not fixed yet, which is worth recording because the obvious
-repair is wrong.** Claiming the slot under the lock and releasing before running
-the work is the shape that suggests itself, and their own note records that
-freeing it first made the machine's entry answer
-`That handle names no handed-off work` — because that entry asks for the work by
-the same handle. So the claim and the lifetime have to be untangled rather than a
-lock dropped around the existing shape. `v0.8.5-dev.2`'s MANIFEST says so under
-*what is not fixed here*.
-
-**This library is not blocked on it.** `Offload` parks a handle on the calling
-execution and the pool's workers call it; nothing here holds a handle across
-anything, and the race is between the park and the call rather than inside
-either.
-
-### L-14 — `alg_carrier_leave` does not give the slot back, so a program may register about 64 carriers ever
-
-**Status:** open here. **Fixed in the core and tagged v0.8.4 on 2026-12-15**,
-which is not in the tap yet — so nothing about the fix is verified against an
-installed keg and this entry stays open until it is. Found on 0.8.3, measured on
-the bytecode machine and reproducible in twelve lines.
-
-⚠️ **THE CAUSE, WHICH IS THE CORE'S ACCOUNT OF THEIR OWN SOURCE.** The roster
-**counted registrations where it should have counted occupancy**:
-`alg_carrier_enter` took the next index unconditionally and never looked for a
-slot a carrier had given back, so leaving nulled the record and the slot stayed
-spent. They reproduce this entry's instrument byte for byte — 11, 22, 33, 44,
-55, then -1 — and report 120 registrations ten at a time now reaching a highest
-slot of **3**, and 5,000 reaching **6** with none refused. The cap remains a cap
-and still means what it meant: 80 carriers asking at once get 63 slots and 17
-refusals, and the roster recovers to slot 1 once they leave.
-
-⚠️ **AND THE FACT WAS WRITTEN DOWN TWICE IN THEIR OWN FILE** — that
-`carriers_known` is a high-water mark and not a count, and that `enter` and
-`leave` are its only writers so nothing else puts it back. Both true, both
-written about a different question, and neither ever read as the question this
-entry asked. The same shape as the render scratch's comment under L-13: true
-when written, and never re-read against the thing that changed.
-
-⚠️ **THE FAULT THIS ENTRY RECORDED AS UNEXPLAINED IS THE SAME REPORT, AND THE
-LEAK WAS HIDING IT.** A collection asked whether anyone else was registered and
-skipped the stop when the answer was one — but that question cannot be answered
-at that moment, because a carrier can arrive during the answer. One registering
-while the sweep was already walking the registry had no stop to park on, ran
-beside the collector, and a brand-new object is born unmarked, so the sweep
-freed it under the carrier holding it. ⚠️ **Their probe for it exited 0 against
-0.8.3 because the leak starved the race**: once the roster was spent the program
-stopped making carriers and spent the rest of the run doing nothing. That is why
-it showed here **once in three** rather than always, and it means **fixing L-14
-alone would have made this worse rather than better.** Recording it separately
-was right, and reporting it as unexplained rather than folding it into the count
-is what kept it visible.
-
-⚠️ **TWO MORE CAME OUT OF LOOKING RATHER THAN OUT OF ANY REPORT**, one of them
-introduced by the fix itself: a registry segment recorded the **slot** allowed to
-append to it, which named one thread for a whole run only while slots were never
-reused — reused, two threads write one count and an object is registered twice
-and released twice, seen as a 60-element List answering
-`Index 59 out of range 0..0`. And every stop asked for one parker too few
-wherever the collector is not itself on the roster. ⚠️ **The lesson this library
-should take is the second one's shape**: a fix for a leak made a latent
-assumption live, which is exactly what 0.8.3's `-2` did to this library's own
-hand-written widths.
-
-A carrier slot is allocated monotonically and never reused. Registering and
-leaving in matched pairs still exhausts the roster, after which
-`alg_carrier_enter` answers **-1** for the rest of the process.
-
-Twelve rounds, each starting ten pool carriers, running one piece of work and
-stopping them — every worker joined and every one called `alg_carrier_leave`,
-which is what `stopped 10` reports:
-
-```console
-here at start   0
-  round 1  started 10  stopped 10  here now 11
-  round 2  started 10  stopped 10  here now 22
-  round 3  started 10  stopped 10  here now 33
-  round 4  started 10  stopped 10  here now 44
-  round 5  started 10  stopped 10  here now 55
-  round 6  started 10  stopped 10  here now -1
-  ...
-  round 12 started 10  stopped 10  here now -1
-```
-
-⚠️ **The climb is the finding, not the refusal.** `here now` is the slot
-`alg_carrier_enter` answered for a thread that registered and left again
-immediately, so each round's ten pool carriers plus one probe move it by eleven
-— 11, 22, 33, 44, 55 — and nothing ever comes back. A roster that reused slots
-would answer the same small number every round.
-
-⚠️ **The cap is around 64 and it is a PROCESS budget, not a concurrent one.** A
-fresh process registers 24 carriers at once with no trouble, slots 1 to 24, so
-this is not a limit on how many may run together. It is a limit on how many may
-ever be started.
-
-**What it costs this library.** `threads`' suite churns pools across its carrier
-tests, so the last three of them ran out of roster and reported work that never
-ran: a join answering `-1`, `PoolRan` stuck at 0, and a `Job` that never
-finished. The tests now ask for fewer carriers each, with a comment naming this
-entry — the same treatment L-13's allocation case got, loudly rather than
-silently. Nothing about the fault is worked around: a program that starts a pool
-once, which is what a pool is for, will not meet it until it has started about
-64 carriers over its lifetime.
-
-⚠️ **THE CAP IS CONFIRMED BY ARITHMETIC ON A SECOND PROGRAM, WHICH IS WHAT
-TURNED IT FROM A SLOT NUMBER INTO A COUNT.** L-13's narrowing program — 20
-rounds, each starting **8** carriers and submitting **16** jobs — re-run on
-0.8.3 under the machine:
-
-| | |
-| --- | --- |
-| run 1 | **faults**, exit 70 |
-| runs 2 and 3 | **192 wrong of 320**, identically, in *both* columns |
-
-192 is not a race: it is the same figure twice in a row and the same figure for
-the arithmetic column as for the text one, because a job that never runs leaves
-both answers at zero. **320 − 192 = 128 jobs ran, which is 8 rounds of 16**, and
-8 rounds of 8 carriers is **64 registrations**. So the roster is spent after 64
-and every later round's workers take a refused `enter` and return having run
-nothing.
-
-⚠️ **AND THAT SAME PROGRAM RAN ALL 320 JOBS ON 0.8.2**, which is this entry's
-one piece of evidence that the behaviour *changed*: three runs there reported
-`integer wrong 0` of 960, and 320 jobs through 20 rounds needs **160** successful
-registrations. ⚠️ **It is an inference and not a measurement** — the 0.8.2 keg is
-uninstalled and no bottle is cached, so the control cannot be re-run, and this
-entry does not claim 0.8.3 introduced the leak. What it claims is that a program
-which registered 160 carriers one release ago stops at about 64 now.
-
-⚠️ **The fault in run 1 is a SECOND symptom and is not explained by the cap.**
-Exhausting the roster should answer a refusal, which this library's shim handles
-by running nothing; `Uncaught: The program faulted.` is something else, it
-appeared once in three runs, and it is recorded here unexplained rather than
-folded into the count.
-
-⚠️ **VERIFIED FIXED AGAINST A STAGED BUILD, AND THE VERIFICATION FOUND A FAULT
-OF THIS LIBRARY'S INSTEAD.** On `~/workspace-copilot/algol24-staged/v0.8.4/` the
-instrument answers **0 every round** where it climbed 11, 22, 33, 44, 55 and then
-refused, with 120 registrations and no refusals; and the 20-round program reads
-**0 wrong of 320** across four runs against 192 wrong and one fault in three.
-⚠️ **But the reading written under that first result was wrong**, and the core
-caught it from the numbers alone: `0` was called evidence that the roster
-recognised an existing occupant, when `alg_carrier_enter` is **idempotent** and
-had always answered a re-entering thread its own slot. Their discriminator — a
-**brand-new** thread must be given 1 — exposed the real state:
-
-| staged v0.8.4, before this library's fix | |
-| --- | --- |
-| main's slot before anything | **0** |
-| a fresh thread, before then after entering | -1 then **1** — the runtime is correct |
-| `carrier_here`'s shape on main, call 1 | answered 0, **main's slot now -1** |
-| a fresh thread afterwards | given **0** — main's own slot, re-issued |
-
-⚠️ **`alg_libthreads_carrier_here` was evicting the main execution from the
-roster**, because `alg_carrier_enter` answers an existing slot rather than
-acquiring one, and the unconditional `alg_carrier_leave (which)` then gave away a
-slot the call never took. `CarriersRunWork` asks once per process and caches the
-verdict, so **main was off the collector's roster from the first `Offload` in any
-program** since that function was written, and a collection does not mark an
-execution that is not on the roster. It also explains this entry's own 0.8.3
-numbers better than its first reading did: call one evicted main and every later
-call allocated fresh, which is the climb.
-
-**Fixed here** by asking `alg_carrier_slot ()` before entering and answering that
-where the thread already holds a slot. Main stays at 0 across ten asks and a
-fresh thread is given 1. ⚠️ **And the guard this library proposed for it would
-not have fired** — `which != carrier_slot` compares equal, the slot being its
-own. The core's answer is to count the pair with a per-thread depth — one `leave` per
-`enter`, the slot returning when the last one does — so that the obvious shape
-stops being a trap rather than becoming a documented hazard. ⚠️ **No version is
-named for it here on purpose**: it was staged as `0.9.0-dev.1` at commit
-`b1a8a2f` and the core is renumbering it, and this file has named a release that
-did not exist once already. **Nothing of this library's depends on it** — asking
-`alg_carrier_slot ()` before entering is correct under either runtime — so the
-number can be recorded when there is one to check against `git tag`.
-
-**Why it matters beyond a test suite.** A long-running program that offloads in
-phases — a world loader that starts carriers for a level and stops them between
-levels, which is `prism`'s shape — reaches 64 in its seventh level and then
-silently stops getting carriers, because `Offload` falls back to running the
-body on the calling execution. Correct, and a sixth of the speed, with nothing
-said.
-
 ### L-7 — a declared return type launders an untyped value past the check that refuses it
 
 **Status:** open here. **Fixed in the core as a WARNING and tagged v0.8.4**,
@@ -554,6 +228,352 @@ following lines to the wrong routine. It reported `graph.a24:1660` against
 counts were right; the enclosing-subprogram names were not.
 
 ## Closed
+
+### L-16 — `alg_carrier_call` touches the handoff table without its lock
+
+**Status:** ⚠️ **CLOSED in 0.8.5, verified here on the tapped build.** The
+same four sanitizer runs report **0 races**, where the handoff table read 7 on
+0.8.4 and 5 on staged dev.2. Verified first against staged `v0.8.5-dev.3` at
+commit `334dd13` and again against what the tap installs, which is the
+difference the scheme exists for.
+
+**Status:** open until a release carries it. **Fixed in staged
+`v0.8.5-dev.3`, commit `334dd13`, and verified here** by the instrument that
+found it. Found 2026-12-15 on the tapped **0.8.4** under ThreadSanitizer.
+
+| `carriers.sh` with `TSAN=1`, carriers on | races |
+| --- | --- |
+| tapped 0.8.4 — **the red control** | **10**, and the script fails |
+| staged dev.3, four runs | **0**, **0**, **0**, **0** |
+| tapped 0.8.4, carriers **off** — the other control | **0** |
+
+⚠️ **The script's zero means something only because its ten does.** It is new
+today, and a race gate that has never reported a race is a green that cannot
+fail; run against a release known to race it reports ten and refuses, so its
+silence on dev.3 is a reading. The carriers-off row is the second control: the
+same build without the switch reports nothing, which is what puts every one of
+the ten on the carriers. Four runs rather than one because a sanitizer reports
+only interleavings that happened.
+
+The full series across the three builds, by which reports went away rather than
+by how many:
+
+| races naming | 0.8.4 | dev.2 | dev.3 |
+| --- | --- | --- | --- |
+| the generated statics, **L-15** | 4 | **0** | 0 |
+| the handoff table, **L-16** | 7 | 5 | **0** |
+
+The core's repair copies the work out under the lock and leaves the slot live,
+because the machine's entry asks for the work by the same handle, then releases
+it after; the lock is a leaf, taken while holding no other. Their measurement:
+six races before, none after, over 566,105 handoffs.
+
+Seven of the eleven races in this library's first sanitizer run named
+`alg_handoff` against `alg_carrier_call`. ⚠️ **The asymmetry is the readable
+part**: the main thread's side reports `(mutexes: write M0)` and the carrier's
+side reports none.
+
+The core confirmed it from their source rather than from this report, and
+corrected a claim of theirs in doing so — they had said the carrier paths were
+TSan-clean at 0.8.4, where what they had exercised was enter, leave, the churn
+and collection, **not the handoff path**. `alg_carrier_call` reads the live flag,
+reads the work and clears the flag at four sites with no `handoff_enter()`,
+where `alg_handoff` and `handoff_forget` both take it.
+
+⚠️ **Why it is not fixed yet, which is worth recording because the obvious
+repair is wrong.** Claiming the slot under the lock and releasing before running
+the work is the shape that suggests itself, and their own note records that
+freeing it first made the machine's entry answer
+`That handle names no handed-off work` — because that entry asks for the work by
+the same handle. So the claim and the lifetime have to be untangled rather than a
+lock dropped around the existing shape. `v0.8.5-dev.2`'s MANIFEST says so under
+*what is not fixed here*.
+
+**This library is not blocked on it.** `Offload` parks a handle on the calling
+execution and the pool's workers call it; nothing here holds a handle across
+anything, and the race is between the park and the call rather than inside
+either.
+
+### L-15 — the C back end holds short-circuit operands in file-scope statics, which two carriers race
+
+**Status:** ⚠️ **CLOSED in 0.8.5, verified here on the tapped build.** Four
+runs of `TSAN=1 ./carriers.sh` report **0 races** with both compiled
+configurations at 58 of 58, where the same gate reports races on 0.8.4 — so the
+zero is a reading. The series across the builds, by which reports went away:
+generated statics 4 on 0.8.4, 0 on staged dev.2, **0 on the tapped 0.8.5**.
+
+**Status:** ⚠️ **CONFIRMED BY THE CORE FROM THEIR OWN SOURCE AND FIXED IN A
+STAGED BUILD** — `v0.8.5-dev.2`, commit `2b69205`, verified here. Open until a
+release carries it. Found 2026-12-15 on the tapped **0.8.4**, compiled with
+`-DALG_CARRIERS`, under ThreadSanitizer.
+
+⚠️ **IT IS A WRONG ANSWER AND NOT MERELY A REPORTABLE RACE, WHICH IS THE CORE'S
+MEASUREMENT RATHER THAN THIS FILE'S.** They drove the real emitted expression
+from two carriers rather than trusting the warning, and
+`100 < 10 and 1 < 10` answered **true**:
+
+| rounds | times the short-circuiting side answered `true` |
+| --- | --- |
+| 80,243,902 | **226** |
+| 79,569,155 | **108** |
+| 79,444,459 | **94** |
+
+Only the short-circuiting side can be wrong, being the only path that reads the
+slot for its answer. The emitter's own doc said *"each occurrence gets its own
+slot, so nesting cannot make two share one"* — true about nesting and silent
+about threads, which is this file's recurring shape: a comment correct when
+written and never re-read against what changed.
+
+⚠️ **AND THE FIRST FIX COST 60%, WHICH IS WHY THE SHAPE OF ONE MATTERS.** One
+thread-local per occurrence took their self-compile from 4.47–4.56 s to
+**7.08–7.10**, because a thread-local costs a descriptor lookup and a function
+with six short-circuits paid six. What shipped is one per-carrier **array** per
+file — one lookup the C compiler hoists — measured 4.40–4.61, the band before
+the fix. The eleven `or_0`–`or_10` below are now `or_slots[11]`.
+
+**Verified here against the staged build**, by the same instrument that found
+it, which is the discrimination rather than a bare green:
+
+| ThreadSanitizer races naming | tapped 0.8.4 | staged dev.2 |
+| --- | --- | --- |
+| `m_cellclaimer_run_0` / `m_literaljob_run_0` — the generated statics | **4** | **0** |
+| `alg_handoff` / `alg_carrier_call` — the handoff table, **L-16** | 7 | 5 |
+| total | 11 | 5 |
+
+and the emitted C now declares `static ALG_PER_CARRIER Value or_slots[11];` with
+**zero** of the old per-occurrence statics. ⚠️ **Read from the EMITTED C, which is
+an artifact in this repository's own build directory rather than the compiler's
+sources** — so the mechanism below is measured here and is not an inference
+about the runtime's insides.
+
+`and` and `or` yield an operand [EXP-010], and the back end materialises that
+operand into a **file-scope static**. One emitted file carries eleven of them:
+
+```console
+$ grep -nE '^static Value [a-z]+_[0-9]+;' threads.c
+100:static Value or_0;
+104:static Value or_1;
+...
+220:static Value or_10;
+total: 11
+```
+
+So every `and` or `or` in a program writes a global, and two carriers evaluating
+one at the same time write the same global.
+
+**Measured, with both stacks naming two pool carriers:**
+
+```console
+WARNING: ThreadSanitizer: data race
+  Write of size 8 at 0x0001027120c8 by thread T31:
+    #0 m_cellclaimer_run_0 threads.c:5696
+    ...
+    #7 alg_carrier_call algol.c:9123
+    #8 alg_pool_trampoline threadsffi.c:666
+  Previous write of size 8 at 0x0001027120c8 by thread T29:
+    #0 m_cellclaimer_run_0 threads.c:5696
+    ... identical
+  Location is global 'or_6.0'
+```
+
+⚠️ **`Location is global` is the whole finding.** The source at that line is
+`while CellRead (this.Gate) < this.Expect and Waits < 1000 do`, whose operands
+are a field of `this` and a local — nothing shared. The shared thing is the
+compiler's temporary, and this library declares no global of that name.
+
+**Eleven races in the run, of which four name this shape** and seven name
+`alg_handoff` against `alg_carrier_call` on the handoff table, where the main
+thread's side reports `(mutexes: write M0)` and the carrier's side does not —
+that second group is the runtime's and is reported as data rather than
+diagnosed here.
+
+⚠️ **AND ALL 58 TESTS PASSED IN THE SAME RUN.** The race is silent: the
+sanitizer is the only thing that saw it, which is why it survived twenty clean
+repetitions on the machine and four configurations of the suite. A green is not
+evidence of the absence of a race, and this is the sharpest instance of that
+rule this repository has met.
+
+**Why it is larger than its own measurement.** `and` and `or` are ordinary
+operators. Any guest code reaching a carrier may use one, so this is not
+specific to a test fixture; it is specific to **compiled code running on more
+than one carrier**, which is exactly what level 3 exists for. `threads.a24`
+alone emits eleven of these statics.
+
+### L-14 — `alg_carrier_leave` does not give the slot back, so a program may register about 64 carriers ever
+
+**Status:** ⚠️ **CLOSED in 0.8.4, verified here on the tapped 0.8.5** by this
+entry's own instruments, which is the rule this file holds a schedule-sensitive
+defect to. The slot instrument answers **0 every round** for twelve rounds of ten
+carriers, where 0.8.3 climbed 11, 22, 33, 44, 55 and then refused; and the
+20-round program that read **192 wrong of 320** and faulted once in three reads
+**0 wrong** in three runs. The fault it hid — a collection racing a registering
+carrier — is the same report, and is closed with it.
+
+**Status:** open here. **Fixed in the core and tagged v0.8.4 on 2026-12-15**,
+which is not in the tap yet — so nothing about the fix is verified against an
+installed keg and this entry stays open until it is. Found on 0.8.3, measured on
+the bytecode machine and reproducible in twelve lines.
+
+⚠️ **THE CAUSE, WHICH IS THE CORE'S ACCOUNT OF THEIR OWN SOURCE.** The roster
+**counted registrations where it should have counted occupancy**:
+`alg_carrier_enter` took the next index unconditionally and never looked for a
+slot a carrier had given back, so leaving nulled the record and the slot stayed
+spent. They reproduce this entry's instrument byte for byte — 11, 22, 33, 44,
+55, then -1 — and report 120 registrations ten at a time now reaching a highest
+slot of **3**, and 5,000 reaching **6** with none refused. The cap remains a cap
+and still means what it meant: 80 carriers asking at once get 63 slots and 17
+refusals, and the roster recovers to slot 1 once they leave.
+
+⚠️ **AND THE FACT WAS WRITTEN DOWN TWICE IN THEIR OWN FILE** — that
+`carriers_known` is a high-water mark and not a count, and that `enter` and
+`leave` are its only writers so nothing else puts it back. Both true, both
+written about a different question, and neither ever read as the question this
+entry asked. The same shape as the render scratch's comment under L-13: true
+when written, and never re-read against the thing that changed.
+
+⚠️ **THE FAULT THIS ENTRY RECORDED AS UNEXPLAINED IS THE SAME REPORT, AND THE
+LEAK WAS HIDING IT.** A collection asked whether anyone else was registered and
+skipped the stop when the answer was one — but that question cannot be answered
+at that moment, because a carrier can arrive during the answer. One registering
+while the sweep was already walking the registry had no stop to park on, ran
+beside the collector, and a brand-new object is born unmarked, so the sweep
+freed it under the carrier holding it. ⚠️ **Their probe for it exited 0 against
+0.8.3 because the leak starved the race**: once the roster was spent the program
+stopped making carriers and spent the rest of the run doing nothing. That is why
+it showed here **once in three** rather than always, and it means **fixing L-14
+alone would have made this worse rather than better.** Recording it separately
+was right, and reporting it as unexplained rather than folding it into the count
+is what kept it visible.
+
+⚠️ **TWO MORE CAME OUT OF LOOKING RATHER THAN OUT OF ANY REPORT**, one of them
+introduced by the fix itself: a registry segment recorded the **slot** allowed to
+append to it, which named one thread for a whole run only while slots were never
+reused — reused, two threads write one count and an object is registered twice
+and released twice, seen as a 60-element List answering
+`Index 59 out of range 0..0`. And every stop asked for one parker too few
+wherever the collector is not itself on the roster. ⚠️ **The lesson this library
+should take is the second one's shape**: a fix for a leak made a latent
+assumption live, which is exactly what 0.8.3's `-2` did to this library's own
+hand-written widths.
+
+A carrier slot is allocated monotonically and never reused. Registering and
+leaving in matched pairs still exhausts the roster, after which
+`alg_carrier_enter` answers **-1** for the rest of the process.
+
+Twelve rounds, each starting ten pool carriers, running one piece of work and
+stopping them — every worker joined and every one called `alg_carrier_leave`,
+which is what `stopped 10` reports:
+
+```console
+here at start   0
+  round 1  started 10  stopped 10  here now 11
+  round 2  started 10  stopped 10  here now 22
+  round 3  started 10  stopped 10  here now 33
+  round 4  started 10  stopped 10  here now 44
+  round 5  started 10  stopped 10  here now 55
+  round 6  started 10  stopped 10  here now -1
+  ...
+  round 12 started 10  stopped 10  here now -1
+```
+
+⚠️ **The climb is the finding, not the refusal.** `here now` is the slot
+`alg_carrier_enter` answered for a thread that registered and left again
+immediately, so each round's ten pool carriers plus one probe move it by eleven
+— 11, 22, 33, 44, 55 — and nothing ever comes back. A roster that reused slots
+would answer the same small number every round.
+
+⚠️ **The cap is around 64 and it is a PROCESS budget, not a concurrent one.** A
+fresh process registers 24 carriers at once with no trouble, slots 1 to 24, so
+this is not a limit on how many may run together. It is a limit on how many may
+ever be started.
+
+**What it costs this library.** `threads`' suite churns pools across its carrier
+tests, so the last three of them ran out of roster and reported work that never
+ran: a join answering `-1`, `PoolRan` stuck at 0, and a `Job` that never
+finished. The tests now ask for fewer carriers each, with a comment naming this
+entry — the same treatment L-13's allocation case got, loudly rather than
+silently. Nothing about the fault is worked around: a program that starts a pool
+once, which is what a pool is for, will not meet it until it has started about
+64 carriers over its lifetime.
+
+⚠️ **THE CAP IS CONFIRMED BY ARITHMETIC ON A SECOND PROGRAM, WHICH IS WHAT
+TURNED IT FROM A SLOT NUMBER INTO A COUNT.** L-13's narrowing program — 20
+rounds, each starting **8** carriers and submitting **16** jobs — re-run on
+0.8.3 under the machine:
+
+| | |
+| --- | --- |
+| run 1 | **faults**, exit 70 |
+| runs 2 and 3 | **192 wrong of 320**, identically, in *both* columns |
+
+192 is not a race: it is the same figure twice in a row and the same figure for
+the arithmetic column as for the text one, because a job that never runs leaves
+both answers at zero. **320 − 192 = 128 jobs ran, which is 8 rounds of 16**, and
+8 rounds of 8 carriers is **64 registrations**. So the roster is spent after 64
+and every later round's workers take a refused `enter` and return having run
+nothing.
+
+⚠️ **AND THAT SAME PROGRAM RAN ALL 320 JOBS ON 0.8.2**, which is this entry's
+one piece of evidence that the behaviour *changed*: three runs there reported
+`integer wrong 0` of 960, and 320 jobs through 20 rounds needs **160** successful
+registrations. ⚠️ **It is an inference and not a measurement** — the 0.8.2 keg is
+uninstalled and no bottle is cached, so the control cannot be re-run, and this
+entry does not claim 0.8.3 introduced the leak. What it claims is that a program
+which registered 160 carriers one release ago stops at about 64 now.
+
+⚠️ **The fault in run 1 is a SECOND symptom and is not explained by the cap.**
+Exhausting the roster should answer a refusal, which this library's shim handles
+by running nothing; `Uncaught: The program faulted.` is something else, it
+appeared once in three runs, and it is recorded here unexplained rather than
+folded into the count.
+
+⚠️ **VERIFIED FIXED AGAINST A STAGED BUILD, AND THE VERIFICATION FOUND A FAULT
+OF THIS LIBRARY'S INSTEAD.** On `~/workspace-copilot/algol24-staged/v0.8.4/` the
+instrument answers **0 every round** where it climbed 11, 22, 33, 44, 55 and then
+refused, with 120 registrations and no refusals; and the 20-round program reads
+**0 wrong of 320** across four runs against 192 wrong and one fault in three.
+⚠️ **But the reading written under that first result was wrong**, and the core
+caught it from the numbers alone: `0` was called evidence that the roster
+recognised an existing occupant, when `alg_carrier_enter` is **idempotent** and
+had always answered a re-entering thread its own slot. Their discriminator — a
+**brand-new** thread must be given 1 — exposed the real state:
+
+| staged v0.8.4, before this library's fix | |
+| --- | --- |
+| main's slot before anything | **0** |
+| a fresh thread, before then after entering | -1 then **1** — the runtime is correct |
+| `carrier_here`'s shape on main, call 1 | answered 0, **main's slot now -1** |
+| a fresh thread afterwards | given **0** — main's own slot, re-issued |
+
+⚠️ **`alg_libthreads_carrier_here` was evicting the main execution from the
+roster**, because `alg_carrier_enter` answers an existing slot rather than
+acquiring one, and the unconditional `alg_carrier_leave (which)` then gave away a
+slot the call never took. `CarriersRunWork` asks once per process and caches the
+verdict, so **main was off the collector's roster from the first `Offload` in any
+program** since that function was written, and a collection does not mark an
+execution that is not on the roster. It also explains this entry's own 0.8.3
+numbers better than its first reading did: call one evicted main and every later
+call allocated fresh, which is the climb.
+
+**Fixed here** by asking `alg_carrier_slot ()` before entering and answering that
+where the thread already holds a slot. Main stays at 0 across ten asks and a
+fresh thread is given 1. ⚠️ **And the guard this library proposed for it would
+not have fired** — `which != carrier_slot` compares equal, the slot being its
+own. The core's answer is to count the pair with a per-thread depth — one `leave` per
+`enter`, the slot returning when the last one does — so that the obvious shape
+stops being a trap rather than becoming a documented hazard. ⚠️ **No version is
+named for it here on purpose**: it was staged as `0.9.0-dev.1` at commit
+`b1a8a2f` and the core is renumbering it, and this file has named a release that
+did not exist once already. **Nothing of this library's depends on it** — asking
+`alg_carrier_slot ()` before entering is correct under either runtime — so the
+number can be recorded when there is one to check against `git tag`.
+
+**Why it matters beyond a test suite.** A long-running program that offloads in
+phases — a world loader that starts carriers for a level and stops them between
+levels, which is `prism`'s shape — reaches 64 in its seventh level and then
+silently stops getting carriers, because `Offload` falls back to running the
+body on the calling execution. Correct, and a sixth of the speed, with nothing
+said.
 
 ### L-13 — a pure computation answers differently on concurrent carriers, when it allocates
 
