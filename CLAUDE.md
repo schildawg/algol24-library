@@ -1220,6 +1220,18 @@ that were live earlier on 2026-12-11 moved to `finished/` the same day:
   `N is Integer` is false — compiled as well as interpreted. [VAL-001] and
   [VAR-006] are both on the refusing side, the second naming the C back end as
   the reason a written type has to be trustworthy.
+  ⚠️ **CLOSED on 2026-12-15 as a WARNING, by the user's decision.** 0.8.4's
+  [ERR-010] warns at every untyped site meeting a written type — a declared
+  return and a field write, the two contexts that turned out to launder — and
+  named all **55** of this library's. Each now carries `as T`, which costs no
+  floor (`as` has existed since 0.1.0, measured by the core on both processors)
+  and restores the check, so the suite going green after the casts is the
+  measurement that none was laundering a wrong type. ⚠️ **Closed is not
+  impossible**: a program that ignores the warning can still carry an untyped
+  value past a written type, which is now specified behaviour and so a hazard by
+  `DEFECTS.md`'s own taxonomy. **Do not write an untyped expression into a
+  written type here without a cast** — the warning will say so, and it is the
+  thing that keeps this library at zero.
   ⚠️ **L-8 is CLOSED in 0.6.1**, verified against an expectation written down
   before the release: all eight duplicate shapes give [VAR-007]'s wording with
   a line and a caret, the nameless message is gone, both negative controls are

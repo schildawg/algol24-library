@@ -14,10 +14,39 @@ Three kinds of thing, and the distinction matters:
 
 ## Defects
 
+⚠️ **None open, as of 2026-12-15 on 0.8.5.** The second time this list has been
+empty — 0.3.2 emptied it first, by closing L-4, L-5 and L-6. Everything below
+`## Closed` was found by this library using the language, and every closure was
+verified here against a release a user can install rather than against the
+core's working tree or a staged build.
+
+## Closed
+
 ### L-7 — a declared return type launders an untyped value past the check that refuses it
 
-**Status:** open here. **Fixed in the core as a WARNING and tagged v0.8.4**,
-not in the tap yet, so not verified here. Re-measured and **RE-SCOPED
+**Status:** ⚠️ **CLOSED in 0.8.4, as a WARNING rather than a refusal, by the
+user's decision on 2026-12-15** — and closed is not the same as impossible, which
+is the sentence to read before the rest.
+
+[ERR-010] now warns at every site where an untyped expression meets a written
+type it is not checked against: a declared return and a field write, the two
+contexts that adopted what the other two refuse. Verified on the tapped 0.8.4 and
+0.8.5 — the warning named all **55** of this library's sites. ⚠️ **What remains is
+the behaviour this entry describes, now specified and no longer silent**: a
+program that ignores the warning can still carry an untyped value past a written
+type. By this file's own taxonomy that is a **hazard** — the language behaving as
+specified, sharply — and this library defends against it the way it defends
+against the others: every one of its 55 sites carries `as T`, which restores the
+check, and the suite going green after the casts is the measurement that none of
+them was laundering a wrong type.
+
+The core chose a warning over a refusal on a measurement, not a preference: a
+strict version over three projects broke **88** sites, every one an untyped
+expression and not one a wrong type, so refusing would have broken this library
+and `prism` to catch nothing.
+
+Opened 2026-12-12 on 0.6.0; re-scoped once when this entry's first wording —
+*"enforced by nothing"* — was shown to be wrong. Re-measured and **RE-SCOPED
 2026-12-12 on 0.6.0**, all three processors.
 
 ⚠️ **IT IS TWO CONTEXTS AND THIS ENTRY ONLY EVER HAD ONE.** A **field** launders
@@ -226,8 +255,6 @@ declaration preceding a subprogram** makes a naive body-extractor attribute the
 following lines to the wrong routine. It reported `graph.a24:1660` against
 `SDL_Init` when the line is inside `ButtonBit (Which : Integer) : Integer`. The
 counts were right; the enclosing-subprogram names were not.
-
-## Closed
 
 ### L-16 — `alg_carrier_call` touches the handoff table without its lock
 
