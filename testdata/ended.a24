@@ -1,0 +1,19 @@
+uses threads;
+
+// Carriers that have ended, then enough garbage to collect. What an ended
+// carrier held in its own copy of a `carrier var` is freed with its thread, and
+// a collection must not read it again. Run by carriers.sh under
+// AddressSanitizer, as a plain run rarely shows it. From prism's P-31.
+
+carrier var Slot : Any := nil;
+
+Slot := 'main' + Str (1);
+
+// Starts a carrier to find out, and lets it end.
+var Asked := CarriersAvailable ();
+
+var Total := 0;
+
+for var N := 1; N <= 600000; N := N + 1 do Total := Total + Length (Str (N) + 'x');
+
+WriteLn (Str (Asked) + ' ' + Str (Total) + ' ' + Slot);

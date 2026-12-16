@@ -105,5 +105,36 @@ if [ -z "$TSAN" ] && [ "$UNIT" = "threads.a24" ]; then
     fi
 fi
 
+# ⚠️ Memory read after it was freed is not a race, so TSan says nothing about it.
+# The unit's own tests cannot show the fault this is here for either: it needs a
+# program with a `carrier var`, and `threads` has none. 0.8.6 read an ended
+# carrier's copy on every run of ended.a24 with the suite clean beside it.
+if [ -z "$TSAN" ] && [ "$UNIT" = "threads.a24" ]; then
+    AFLAGS="-std=c11 -O1 -g -fsanitize=address -fno-omit-frame-pointer"
+    mkdir "$WORK/suite" "$WORK/ended"
+    "$PROCESSOR_PATH" --compile --test --out="$WORK/suite" "$UNIT" 2>/dev/null
+    "$PROCESSOR_PATH" --compile --out="$WORK/ended" testdata/ended.a24
+
+    for NAME in suite ended; do
+        cp ./*ffi.so "$WORK/$NAME"/
+        $CC $AFLAGS -dynamiclib -o "$WORK/$NAME/libthreadsffi.so" threadsffi.c
+        $CC $AFLAGS -DALG_FFI -DALG_CARRIERS -o "$WORK/$NAME/run" "$WORK/$NAME"/*.c -lffi -lm -lpthread
+        OUT=$(cd "$WORK/$NAME" && ./run 2>&1) && STATUS=0 || STATUS=$?
+
+        case "$NAME" in
+            suite) WANT='All [0-9]+ tests passed' ;;
+            ended) WANT='^true 4088895 main1$' ;;
+        esac
+
+        if [ "$STATUS" = "0" ] && printf '%s\n' "$OUT" | grep -qE "$WANT"; then
+            echo "  AddressSanitizer, $NAME: clean"
+        else
+            echo "  AddressSanitizer, $NAME: FAILED, exit $STATUS"
+            printf '%s\n' "$OUT" | grep -aE 'ERROR: AddressSanitizer|^ *#[0-3] ' | head -5
+            FAILED=1
+        fi
+    done
+fi
+
 [ "$FAILED" = "0" ] || { echo "carriers.sh: a compiled configuration is not green" >&2; exit 1; }
 echo "carriers.sh: $UNIT green compiled both ways${TSAN:+, no races}"
