@@ -154,6 +154,7 @@ wrong with the arrangement.** Say so rather than pushing through.
 
 ./build.sh                # the library's own C -> lib*ffi.so
 ./check-reference.py      # run every REFERENCE.md example, diff against its output
+./carriers.sh             # threads compiled, with and without carriers; TSAN=1 for races
 examples/build.sh         # the example app; --static for a self-contained binary
 examples/check.sh         # the app must agree interpreted and both ways compiled
 
@@ -1487,7 +1488,7 @@ it wrong.** `reflect` calls the reflection built-ins and nothing else does, so:
 
 | | needs |
 | --- | --- |
-| a consumer of `threads` | **0.7.0**, and **0.8.1** for anything on a carrier — **0.8.6** recommended for `Offload` |
+| a consumer of `threads` | **0.7.0**, and **0.8.1** for anything on a carrier — **0.8.8** recommended for `Offload` |
 | a consumer of `file` or `graph` | **0.6.0** |
 | a consumer of `reflect` | **0.3.1** |
 | any other unit | **0.1.6** |
@@ -1517,8 +1518,17 @@ in units and in `REFERENCE.md` examples. 0.3.1 is where `Fields`, `TypeOf`,
 **not** use `New`, so L-6 never applied to it, and claiming 0.3.2 on its
 account would be wrong.
 
-⚠️ **FOR `Offload`, RECOMMEND 0.8.6, WITH LIBRARY v0.5.2.** Both were verified
-from the tap on 2026-12-16 by every instrument here. On 0.8.5 the machine crashes
+⚠️ **FOR `Offload`, RECOMMEND 0.8.8, WITH LIBRARY v0.5.3.** Both were verified
+from the tap on 2026-12-16 by every instrument here, and `prism` found what each
+fixes. Library v0.5.2 and every earlier pool can **stop a program for good** when
+work is handed to idle carriers during a collection (`NOTES-THREADS.md` §5, Fault
+9). Before 0.8.8 a carrier that ended during a collection could do the same,
+carriers on the machine shared one `carrier var`, and collections grew slower the
+longer a program ran; 0.8.6 and earlier also read an ended carrier's freed
+`carrier var`. ⚠️ **The suite passed on all of it.** `carriers.sh` holds the
+programs that do not.
+
+⚠️ **The recommendation before that was 0.8.6 with v0.5.2.** On 0.8.5 the machine crashes
 when a body with more than 256 constants runs beside carriers (`DEFECTS.md` L-17)
 and an overflow on a carrier ends a compiled program without a word (L-18).
 Library v0.5.0 does not keep carriers apart in a section, and **v0.5.1 is not to
@@ -1526,7 +1536,7 @@ be used**: an overflow while entering one section stops them all. ⚠️ **0.8.5
 passed every instrument here with L-17 in it**, because every carrier test here
 is small. `prism`'s real program found it.
 
-⚠️ **The recommendation before that was 0.8.5 — WHICH THIS PARAGRAPH CALLED "THE RELEASE
+⚠️ **And before that, 0.8.5 — WHICH THIS PARAGRAPH CALLED "THE RELEASE
 AFTER 0.8.4" UNTIL IT WAS ON THE TAP AND MEASURED.** Named on 2026-12-15 once the
 tapped build passed every instrument here: fourteen units on both processors,
 both compiled configurations, four sanitizer runs at 0 races, and L-14's own
@@ -1563,7 +1573,7 @@ a line added to their own program's output. Advice, not a floor.
 
 The twelve units other than `reflect` are verified working on **0.2.4**,
 **0.3.0**, **0.3.1**, **0.3.2**, **0.4.1**, **0.6.0**, **0.6.1**, **0.7.0**,
-**0.7.1**, **0.7.2**, **0.7.3**, **0.7.4**, **0.7.7**, **0.8.0**, **0.8.1**, **0.8.2**, **0.8.3**, **0.8.4**, **0.8.5** and **0.8.6**, which is current — 0.3.0 unified
+**0.7.1**, **0.7.2**, **0.7.3**, **0.7.4**, **0.7.7**, **0.8.0**, **0.8.1**, **0.8.2**, **0.8.3**, **0.8.4**, **0.8.5**, **0.8.6**, **0.8.7** and **0.8.8**, which is current — 0.3.0 unified
 Char and String equality and broke nothing here, because this library had
 worked around the seam at 44 sites rather than being bitten by it a fifth time;
 0.3.1 added reflection; 0.3.2 closed **L-4, L-5 and L-6**, emptying
