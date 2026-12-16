@@ -14,9 +14,29 @@ Three kinds of thing, and the distinction matters:
 
 ## Defects
 
+None open, as of 2026-12-16 on 0.8.6.
+
+## Closed
+
+### L-18 — a stack overflow on a carrier kills a compiled program without a word
+
+**Status:** **CLOSED in 0.8.6**, verified here on the tapped build: the overflow
+is reported, earlier output is kept and the exit is 70, as on main. It still ends
+the program. Reported to the core 2026-12-16. The cause is the core's account: the
+signal stack the handler needs is kept per thread, and only main had one.
+
+| compiled with `-DALG_CARRIERS` on 0.8.5, unbounded recursion | |
+| --- | --- |
+| on main | `Uncaught: The call stack overflowed.`, exit 70, earlier output kept |
+| in an offloaded body | no output at all, exit 132 |
+
+On the machine the program survives. The `Job` never finished there, which was
+this library's fault and is fixed in v0.5.2: `NOTES-THREADS.md` §5, Fault 7.
+
 ### L-17 — the machine crashes when a body with more than 256 constants runs beside carriers
 
-**Status:** open, on the tapped 0.8.5. Found by `prism` on 2026-12-15 and
+**Status:** **CLOSED in 0.8.6**, verified here on the tapped build: three runs of
+three, from a folder holding none of the library. Open on 0.8.5. Found by `prism` on 2026-12-15 and
 reported to the core as defect 1 of its `REPORT-CARRIERS.md`, with a patch.
 Reproduced here: three runs of three.
 
@@ -33,8 +53,6 @@ The cause is the core's account and not checked here: a machine variable,
 one body**, not globals as this entry first said; the program above qualifies
 because its main script is that large and runs beside the carriers.
 
-**Fixed in staged `v0.8.6-dev.1`**, commit `62f59bc`, and verified here: three
-runs of three. Open until a release carries it.
 
 **What it costs this library.** `Offload` on the machine is safe only in a small
 program, and nothing in `threads.a24` can defend against it. Every carrier test
@@ -48,26 +66,9 @@ lost when a raised value's own `ToString` raises. None has been reproduced here.
 The core found a sixth while fixing those, and this one is reproduced here: on
 0.8.5's machine, where a carrier makes a program's first coroutine, every later
 `Close` on main skips its `finally` blocks and reports success. `threads` makes
-its coroutines on main and is not exposed. Fixed in `v0.8.6-dev.1`: one cleanup
-of one, against none.
-
-### L-18 — a stack overflow on a carrier kills a compiled program without a word
-
-**Status:** open on 0.8.5. Reported to the core 2026-12-16 and **fixed the same
-day in staged `v0.8.6-dev.2`**, commit `b4863c5`, verified here: the overflow is
-reported, earlier output is kept and the exit is 70, as on main. It still ends
-the program. Open until a release carries it. The cause is the core's account:
-the signal stack the handler needs is kept per thread, and only main had one.
-
-| compiled with `-DALG_CARRIERS` on 0.8.5, unbounded recursion | |
-| --- | --- |
-| on main | `Uncaught: The call stack overflowed.`, exit 70, earlier output kept |
-| in an offloaded body | no output at all, exit 132 |
-
-On the machine the program survives. The `Job` never finished there, which was
-this library's fault and is fixed in v0.5.2: `NOTES-THREADS.md` §5, Fault 7.
-
-## Closed` was found by this library using the language, and every closure was
+its coroutines on main and is not exposed. Fixed in 0.8.6: one cleanup of one,
+against none.
+ was found by this library using the language, and every closure was
 verified here against a release a user can install rather than against the
 core's working tree or a staged build.
 
