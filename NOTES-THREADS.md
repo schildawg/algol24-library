@@ -748,17 +748,37 @@ the section in a thread and then waited with `Job.WaitFor`, which gives way, so
 the thread was not the one running when the carrier asked. It was caught by
 running the new tests over the old unit. All five are red there now.
 
-### Fault 7 — a job whose body runs out of stack never finishes
+### Fault 7 — a job whose body ran out of stack never finished
 
-**Open.** Measured 2026-12-16 on the machine, on 0.8.5 and staged
-`v0.8.6-dev.1`, and the same in v0.5.0: `WaitFor (5000)` answers False after
-5.00 s, `Finished` stays False, `Failure` is `nil`, and the next job runs.
+**Fixed in v0.5.2**, 2026-12-16; present from v0.5.0. On the machine
+`WaitFor (5000)` answered False after 5.00 s and `Finished` stayed False for
+good. An overflow cannot be caught, so `Parcel.Run` ended where it happened and
+never set the cell a `Job` reads.
 
-An overflow cannot be caught, so `Parcel.Run` ends where it happened and never
-sets the cell a `Job` reads. The pool is told, `alg_carrier_call` answering 2, and
-does not pass it on. The fix is to hand the pool the cell with the handle and
-have it mark the job ended, which changes the shim. Compiled, the process dies
-first: `DEFECTS.md` L-18.
+`alg_carrier_call` answers 2 after one, which the core confirmed can be relied on
+for plain recursion, nested `try` and a coroutine. So the pool now takes the
+job's cell along with the handle and sets it to 2 itself. `Parcel` catches every
+ordinary raise, so here a 2 can only be a body that ran out of room.
+
+Not covered: recursion through `ToString`, which exits 70 on the machine, and any
+overflow in a compiled program, which ends it. A section the body held stays
+held, no `finally` having run.
+
+### Fault 8 — an overflow inside `Enter` stopped every section in the program
+
+**Fixed in v0.5.2; v0.5.1 alone has it.** Fault 6's fix put one latch in front of
+every section and gate. A body that ran out of stack while holding it never gave
+it back, and the next use of *any* section waited for good: five runs of five
+with a recursion that enters a section at each level, where v0.5.0 was clean.
+
+The latch now holds its owner's carrier rather than 1, and the pool frees it when
+the body that was cut short is the one that had it. `TryEnter` also asks who it
+is before touching the fields, so that no call, and so no overflow, can fall
+between one and the next.
+
+⚠️ **Found by asking what Fault 7's fix would do for a section, not by any
+test.** v0.5.1 had passed everything. A lock added inside a lock needs the
+question *what if its holder never comes back?*
 
 ### Fault 5 — a second wall-clock budget, this one in `REFERENCE.md`, and it fired
 

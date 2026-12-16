@@ -106,11 +106,16 @@ begin
 end
 
 /// Takes the latch, where there is another carrier to keep out.
+///
+/// It holds the owner's slot plus one, which is how the pool knows to free it
+/// when a body runs out of stack with it in hand.
 private procedure TakeLatch ();
 begin
     if Latch < 0 then Exit;
 
-    while CellClaim (Latch, 0, 1) = 0 do Nap (0);
+    var Owner := Place () + 1;
+
+    while CellClaim (Latch, 0, Owner) = 0 do Nap (0);
 end
 
 /// Gives the latch back.
@@ -246,6 +251,21 @@ private function PoolStart (Count : Integer) : Integer;
 /// 0.8.0
 private function PoolSubmit (Handle : Integer) : Integer;
     external 'alg_libthreads_pool_submit' in 'libthreadsffi.so';
+
+/// Queues the work at Handle as `PoolSubmit` does, for a `Job`.
+///
+/// A body that runs out of stack sets nothing and drops nothing, so the pool
+/// does it: Cell goes to 2, and the latch in LatchCell is freed if the body had
+/// it.
+///
+/// # Examples
+/// `A Job Cut Short Ends And Gives The Latch Back`
+///
+/// # Since
+/// 0.8.1
+private function PoolSubmitJob (Handle : Integer, Cell : Integer,
+                                LatchCell : Integer) : Integer;
+    external 'alg_libthreads_pool_submit_job' in 'libthreadsffi.so';
 
 /// How much work the pool has finished, or how much of it raised.
 ///
@@ -960,9 +980,10 @@ end
 /// it is `nil`, which is also what it answers for work that finished without
 /// raising, so the two are told apart by asking `Finished` first.
 ///
-/// A body that runs out of stack never finishes: an overflow cannot be caught,
-/// so `Finished` stays False and `WaitFor` answers False when its time is up.
-/// Compiled, it ends the program. Bound the recursion of anything offloaded.
+/// A body that runs out of stack ends with that as its `Failure`, on the
+/// bytecode machine. Nothing in it can catch that and no `finally` runs, so a
+/// section it held stays held. Compiled, it ends the program. Bound the
+/// recursion of anything offloaded.
 ///
 /// # Since
 /// 0.8.0
@@ -998,7 +1019,16 @@ begin
     begin
         if this.Seen then Exit True;
 
-        if CellRead (this.Signal) <> 1 then Exit False;
+        var Said := CellRead (this.Signal);
+
+        if Said = 0 then Exit False;
+
+        // The pool says 2 where the body never reached its own end.
+        if Said = 2 then
+        begin
+            this.Work.Raised := True;
+            this.Work.Failure := 'The body ran out of stack.';
+        end
 
         this.Seen := True;
         CellFree (this.Signal);
@@ -1119,7 +1149,7 @@ begin
         Exit Job (Held, Cell);
     end
 
-    if PoolSubmit (Handoff (Held.Run)) <> 0 then
+    if PoolSubmitJob (Handoff (Held.Run), Cell, Latch) <> 0 then
     begin
         CellFree (Cell);
         raise 'Offload could not queue the work: the carrier queue is full.';
@@ -1355,6 +1385,11 @@ begin
     begin
         var Taken := False;
 
+        // Asked first, so that nothing is called between one of these fields
+        // and the next: a call can be where the stack runs out.
+        var Who := Running ();
+        var Where := Place ();
+
         TakeLatch ();
 
         if HoldsIt (this) then
@@ -1365,8 +1400,8 @@ begin
         else if not this.Held then
         begin
             this.Held := True;
-            this.Holder := Running ();
-            this.Carrier := Place ();
+            this.Holder := Who;
+            this.Carrier := Where;
             this.Depth := 1;
             Taken := True;
         end
@@ -3874,4 +3909,42 @@ begin
         AssertEqual (True, J.WaitFor (60000));
         AssertEqual (nil, J.Failure ());
     end
+end
+
+test 'A Job Cut Short Ends And Gives The Latch Back';
+begin
+    if not CarriersAvailable () then
+    begin
+        AssertEqual (0 - 1, PoolSubmitJob (1, 0 - 1, 0 - 1));
+        Exit;
+    end
+
+    // Starts the pool and makes the latch, if no test has yet.
+    AssertEqual (True, Offload (DoNothing).WaitFor (20000));
+
+    // Handed over without its catcher, which is how a raise gets past one: the
+    // pool hears the same answer as for an overflow, and an overflow itself
+    // would end a compiled run of these tests.
+    procedure CutShort ();
+    begin
+        TakeLatch ();
+
+        raise 'with the latch in hand';
+    end
+
+    var Cell := CellNew (0);
+    var J := Job (Parcel (CutShort), Cell);
+
+    AssertEqual (0, PoolSubmitJob (Handoff (CutShort), Cell, Latch));
+
+    var Ended := J.WaitFor (20000);
+    var Left := CellRead (Latch);
+
+    // Before anything can fail, or a latch left held would hang every later
+    // test that touches a section instead of failing this one.
+    DropLatch ();
+
+    AssertEqual (True, Ended);
+    AssertEqual ('The body ran out of stack.', J.Failure ());
+    AssertEqual (0, Left);
 end

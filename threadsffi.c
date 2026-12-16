@@ -536,7 +536,21 @@ struct alg_pool_worker
 
 static struct alg_pool_worker alg_pool_workers[ALG_POOL_MAX];
 
-static int32_t alg_pool_ring[ALG_POOL_QUEUE];
+/* One piece of queued work, and what to put right if it is cut short.
+ *
+ * Running out of stack ends a body where it stands: nothing in the guest can
+ * catch it and no `finally` runs, so the cell that says the work has ended is
+ * never set and a latch it held is never dropped. This file is what is left to
+ * do both. Either cell may be -1 for none.
+ */
+struct alg_pool_item
+{
+    int32_t handle;
+    int64_t cell;
+    int64_t latch;
+};
+
+static struct alg_pool_item alg_pool_ring[ALG_POOL_QUEUE];
 static int     alg_pool_head  = 0;     /* next to take */
 static int     alg_pool_count = 0;     /* how many are waiting */
 static int     alg_pool_size  = 0;     /* how many carriers are running */
@@ -593,15 +607,15 @@ static void alg_pool_signal (void)     { pthread_cond_signal (&alg_pool_wake); }
 static void alg_pool_signal_all (void) { pthread_cond_broadcast (&alg_pool_wake); }
 #endif
 
-/* Takes the next handle, or 0 when the pool is stopping.
+/* Takes the next piece of work, with a handle of 0 when the pool is stopping.
  *
  * 0 can stand for "nothing" because `Handoff` never answers it -- the core made
  * that guarantee precisely so a cell holding no work cannot name the first
  * thing parked.
  */
-static int32_t alg_pool_take (void)
+static struct alg_pool_item alg_pool_take (void)
 {
-    int32_t handle = 0;
+    struct alg_pool_item item = { 0, -1, -1 };
 
     alg_pool_acquire ();
 
@@ -612,15 +626,19 @@ static int32_t alg_pool_take (void)
 
     if (alg_pool_count > 0)
     {
-        handle = alg_pool_ring[alg_pool_head];
+        item = alg_pool_ring[alg_pool_head];
         alg_pool_head = (alg_pool_head + 1) % ALG_POOL_QUEUE;
         alg_pool_count -= 1;
     }
 
     alg_pool_release ();
 
-    return handle;
+    return item;
 }
+
+/* Defined with the rest of the cells, below. */
+int64_t alg_libthreads_cell_claim (int64_t cell, int64_t expected,
+                                   int64_t desired);
 
 /* A pool carrier: register once, run work until the pool stops, deregister.
  *
@@ -630,7 +648,7 @@ static int32_t alg_pool_take (void)
  */
 static void alg_pool_body (struct alg_pool_worker *worker)
 {
-    int32_t handle;
+    struct alg_pool_item item;
 
     int32_t which = alg_enter_fn ();
 
@@ -641,11 +659,17 @@ static void alg_pool_body (struct alg_pool_worker *worker)
         return;
     }
 
-    while ((handle = alg_pool_take ()) != 0)
+    while ((item = alg_pool_take ()).handle != 0)
     {
-        if (alg_call_fn (handle) == 2)
+        if (alg_call_fn (item.handle) != 0)
         {
             atomic_fetch_add (&alg_pool_raised, 1);
+
+            /* The latch holds its owner's slot plus one, so this frees it only
+             * where the body that was cut short is the one that had it. Before
+             * the cell, so that whoever sees the work ended can take it. */
+            alg_libthreads_cell_claim (item.latch, (int64_t) which + 1, 0);
+            alg_libthreads_cell_claim (item.cell, 0, 2);
         }
 
         atomic_fetch_add (&alg_pool_ran, 1);
@@ -771,9 +795,19 @@ int64_t alg_libthreads_pool_start (int64_t count)
  * Never waits. A full queue is the caller's to deal with, because the thing a
  * caller would do instead -- block until there is room -- is the one thing this
  * unit's model forbids.
+ *
+ * Where the work does not return, Cell goes from 0 to 2 and Latch is freed if
+ * the work had it; -1 for either asks for nothing.
  */
-int64_t alg_libthreads_pool_submit (int64_t handle)
+int64_t alg_libthreads_pool_submit_job (int64_t handle, int64_t cell,
+                                        int64_t latch)
 {
+    struct alg_pool_item item;
+
+    item.handle = (int32_t) handle;
+    item.cell   = cell;
+    item.latch  = latch;
+
     alg_pool_acquire ();
 
     if (alg_pool_size == 0 || alg_pool_stop)
@@ -788,14 +822,19 @@ int64_t alg_libthreads_pool_submit (int64_t handle)
         return -2;
     }
 
-    alg_pool_ring[(alg_pool_head + alg_pool_count) % ALG_POOL_QUEUE] =
-        (int32_t) handle;
+    alg_pool_ring[(alg_pool_head + alg_pool_count) % ALG_POOL_QUEUE] = item;
     alg_pool_count += 1;
 
     alg_pool_signal ();
     alg_pool_release ();
 
     return 0;
+}
+
+/* The same for work with nothing to put right. */
+int64_t alg_libthreads_pool_submit (int64_t handle)
+{
+    return alg_libthreads_pool_submit_job (handle, -1, -1);
 }
 
 /* How many pieces of work the pool has finished, and how many of those

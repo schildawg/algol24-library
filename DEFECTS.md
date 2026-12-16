@@ -64,8 +64,8 @@ the signal stack the handler needs is kept per thread, and only main had one.
 | on main | `Uncaught: The call stack overflowed.`, exit 70, earlier output kept |
 | in an offloaded body | no output at all, exit 132 |
 
-On the machine the program survives and the `Job` never finishes, which is this
-library's to fix: `NOTES-THREADS.md` §5, Fault 7.
+On the machine the program survives. The `Job` never finished there, which was
+this library's fault and is fixed in v0.5.2: `NOTES-THREADS.md` §5, Fault 7.
 
 ## Closed` was found by this library using the language, and every closure was
 verified here against a release a user can install rather than against the
