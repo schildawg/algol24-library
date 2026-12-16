@@ -1548,14 +1548,15 @@ A lock one execution holds at a time, re-entrant for whoever holds it.
 ```algol24
 constructor CriticalSection ();
 
-procedure Enter ()                      take it, giving way until it is free
+procedure Enter ()                      take it, waiting until it is free
 function  TryEnter () : Boolean         take it if free, never waiting
 procedure Leave ()                      release one level
 function  Mine () : Boolean             whether this execution holds it
 
 // readable
 Held : Boolean                          whether anybody holds it
-Holder : Any                            the Thread holding it, nil for the main program
+Holder : Any                            the Thread holding it, or nil
+Carrier : Integer                       the carrier its holder is on
 Depth : Integer                         times the holder has entered without leaving
 ```
 
@@ -1572,6 +1573,10 @@ ended by [`WaitFor`](#thread) releases it only because the cleanup runs, and a
 section held by a thread that no longer exists stops the carrier for good —
 quietly, since nothing reports it. That is the failure this class most needs
 defending against and the `finally` is the whole defence.
+
+With [`Offload`](#offload) a section is about memory too: it keeps offloaded
+bodies apart from each other and from the main program and its threads. Where
+the holder is on another carrier, `Enter` waits for it from anywhere.
 
 `Enter` from the **main program**, on a section a thread holds, is refused
 rather than waiting: the main carrier cannot give way, so nothing could ever
@@ -6340,7 +6345,14 @@ processors and asks `CarriersAvailable` only where that difference matters.
 
 Carriers are for computation. A body that calls `graph`, `crt`, `sound` or
 `random` must not be offloaded: those four keep state that cannot leave one
-carrier, and nothing here can check it.
+carrier, and nothing here can check it. Nor may a body call `Spawn`,
+`Synchronize` or `Queue`, which reach the scheduler's own lists.
+
+A body that reads or changes something the rest of the program also does needs
+a [`CriticalSection`](#criticalsection) around it on both sides. An ordinary
+`Total := Total + 1` loses additions between carriers.
+
+Up to 255 jobs may be outstanding at once.
 
 Nothing the body raises escapes. It is kept in the Job's `Failure`.
 

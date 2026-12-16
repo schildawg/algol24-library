@@ -14,9 +14,33 @@ Three kinds of thing, and the distinction matters:
 
 ## Defects
 
-⚠️ **None open, as of 2026-12-15 on 0.8.5.** The second time this list has been
-empty — 0.3.2 emptied it first, by closing L-4, L-5 and L-6. Everything below
-`## Closed` was found by this library using the language, and every closure was
+### L-17 — the machine crashes when carriers run a program with more than 256 globals or constants
+
+**Status:** open, on the tapped 0.8.5. Found by `prism` on 2026-12-15 and
+reported to the core as defect 1 of its `REPORT-CARRIERS.md`, with a patch.
+Reproduced here: three runs of three.
+
+A program with 300 globals, read by a body that eight jobs `Offload`:
+
+| | |
+| --- | --- |
+| `algvm` | `Index -222 out of range 0..255.`, then twice `No handler for opcode 225.` |
+| compiled with `-DALG_CARRIERS` | correct, three runs of three |
+| `algc` | not exposed: `Offload` runs every body on the caller |
+
+`prism` reads the cause as a machine variable, `Wide`, that every carrier shares.
+That is an account of the core's source and is not checked here.
+
+**What it costs this library.** `Offload` on the machine is safe only in a small
+program, and nothing in `threads.a24` can defend against it. Every carrier test
+here is small, so a green suite says nothing about it.
+
+The same report gives the core four more: a lock on every String literal that
+makes four carriers slower than two, a static buffer in overload selection, a
+`carrier var` that is not a collector root without `-DALG_CARRIERS`, and a raise
+lost when a raised value's own `ToString` raises. None has been reproduced here.
+
+## Closed` was found by this library using the language, and every closure was
 verified here against a release a user can install rather than against the
 core's working tree or a staged build.
 

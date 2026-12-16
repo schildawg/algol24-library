@@ -1,0 +1,204 @@
+--- a/threads.a24
++++ b/threads.a24
+@@ -44,7 +44,7 @@
+ ///
+ /// This is what tells a waiting verb which execution it is on without asking
+ /// the language, and it is the only state that distinguishes the two.
+-private var Active : Any := nil;
++private carrier var Active : Any := nil;
+ 
+ /// Bodies `Queue` has handed to the main carrier, waiting for its next turn.
+ private var Deferred : Any := [];
+@@ -1043,8 +1043,18 @@
+         Exit Job (Held, Cell);
+     end
+ 
+-    if ThePool < 0 then ThePool := PoolStart (CpuCount ());
++    if ThePool < 0 then
++    begin
++        // Made before any other carrier can want it.
++        if Latch < 0 then
++        begin
++            Home := CarrierHere ();
++            Latch := CellNew (0);
++        end
+ 
++        ThePool := PoolStart (CpuCount ());
++    end
++
+     if ThePool < 0 then
+     begin
+         Held.Run ();
+@@ -1179,7 +1189,37 @@
+ end
+ 
+ // ---------------------------------------------------------------- waiting on
++
++/// The cell that guards every section's three fields, or -1 before a pool runs.
++///
++/// One for all, since a cell is given back only by asking and a section has
++/// nobody to ask. It is held for a few statements and never across a wait.
++private var Latch : Integer := 0 - 1;
++
++/// The main carrier's slot.
++private var Home : Integer := 0;
++
++/// Which carrier this is. Only one until there is a pool.
++private function Here () : Integer;
++begin
++    if Latch < 0 then Exit Home;
++
++    Exit CarrierHere ();
++end
++
++/// Takes the latch, where there is more than one carrier to keep out.
++private procedure TakeLatch ();
++begin
++    if Latch >= 0 then
++        while CellClaim (Latch, 0, 1) = 0 do Nap (0);
++end
+ 
++/// Gives the latch back.
++private procedure DropLatch ();
++begin
++    if Latch >= 0 then CellSwap (Latch, 0);
++end
++
+ /// A lock one execution holds at a time, re-entrant for the holder.
+ ///
+ /// With one carrier a section is not about memory but about a sequence: it
+@@ -1204,6 +1244,9 @@
+     /// The execution holding it: a `Thread`, or `nil` for the main program.
+     Holder : Any;
+ 
++    /// The carrier it is on.
++    Carrier : Integer;
++
+     /// How many times the holder has entered without leaving.
+     Depth : Integer;
+ 
+@@ -1212,15 +1255,29 @@
+     begin
+         this.Held := False;
+         this.Holder := nil;
++        this.Carrier := 0;
+         this.Depth := 0;
+     end
+ 
+     /// Whether this execution is the one holding it.
+     function Mine () : Boolean;
+     begin
+-        Exit (this.Held and (this.Holder = Active)) as Boolean;
++        Exit (this.Held and (this.Carrier = Here ()) and (this.Holder = Active)) as Boolean;
+     end
+ 
++    /// Whether an execution of this carrier holds it, asked under the latch:
++    /// the fields are another carrier's to write at any moment outside it.
++    function HeldHere () : Boolean;
++    begin
++        TakeLatch ();
++
++        var Answer := (this.Held and (this.Carrier = Here ())) as Boolean;
++
++        DropLatch ();
++
++        Exit Answer;
++    end
++
+     /// Takes the section if it is free or already this execution's.
+     ///
+     /// Answers whether it was taken, and never waits -- which is what makes it
+@@ -1230,27 +1287,37 @@
+     /// `TryEnter Answers False Rather Than Waiting`
+     function TryEnter () : Boolean;
+     begin
++        var Taken := False;
++
++        TakeLatch ();
++
+         if this.Mine () then
+         begin
+             this.Depth := (this.Depth + 1) as Integer;
+-
+-            Exit True;
++            Taken := True;
+         end
++        else if not this.Held then
++        begin
++            this.Held := True;
++            this.Holder := Active;
++            this.Carrier := Here ();
++            this.Depth := 1;
++            Taken := True;
++        end
+ 
+-        if this.Held then Exit False;
++        DropLatch ();
+ 
+-        this.Held := True;
+-        this.Holder := Active;
+-        this.Depth := 1;
+-
+-        Exit True;
++        Exit Taken;
+     end
+ 
+     /// Takes the section, giving way until it is free.
+     ///
++    /// Where the holder is on another carrier, an execution with nothing to
++    /// give way to naps instead: that holder runs whether or not this one does.
++    ///
+     /// # Raises
+-    /// If the section is held and this execution cannot give way, since then
+-    /// nothing could ever release it.
++    /// If the section is held on this carrier and this execution cannot give
++    /// way, since then nothing could ever release it.
+     ///
+     /// # Examples
+     /// `A Section Held Across A Yield Keeps A Second Thread Out`
+@@ -1258,7 +1325,12 @@
+     begin
+         while not this.TryEnter () do
+             if not Yield () then
+-                raise 'CriticalSection.Enter: the section is held and this execution cannot give way.';
++            begin
++                if this.HeldHere () then
++                    raise 'CriticalSection.Enter: the section is held and this execution cannot give way.';
++
++                Nap (1);
++            end
+     end
+ 
+     /// Releases one level of the section.
+@@ -1270,16 +1342,25 @@
+     /// `Leaving A Section Not Held Is Refused`
+     procedure Leave ();
+     begin
+-        if not this.Mine () then
+-            raise 'CriticalSection.Leave: this execution does not hold the section.';
++        TakeLatch ();
+ 
+-        this.Depth := (this.Depth - 1) as Integer;
++        var Held := this.Mine ();
+ 
+-        if this.Depth = 0 then
++        if Held then
+         begin
+-            this.Held := False;
+-            this.Holder := nil;
++            this.Depth := (this.Depth - 1) as Integer;
++
++            if this.Depth = 0 then
++            begin
++                this.Held := False;
++                this.Holder := nil;
++            end
+         end
++
++        DropLatch ();
++
++        if not Held then
++            raise 'CriticalSection.Leave: this execution does not hold the section.';
+     end
+ end
+ 

@@ -461,20 +461,24 @@ declaration to fit what libm happens to offer. `Trunc` is the worked case: libm'
   print what it claims. ⚠️ **A per-item timeout does not bound the run**: 130
   examples at 60 s is over two hours, which is why the control was stopped
   rather than waited out.
-- ⚠️ **AN OFFLOADED BODY MAY USE `Sleep`, `CriticalSection` AND `Gate`, AND MUST
-  NOT USE `Spawn`, `Synchronize` OR `Queue` — MEASURED, AND THE DIFFERENCE IS
-  WHOSE STATE IS TOUCHED.** The waiting verbs ask `Yield ()` only where they are
-  on one of this unit's threads, and a carrier is not, so they **nap**: a
-  `Gate.WaitFor (200)` inside an offloaded body answers False after 0.20 s, an
-  uncontended `CriticalSection.Enter` takes the section, and `Sleep (10)` sleeps.
-  All correct. ⚠️ **The other three reach the scheduler's own module-level
-  collections**, which the main carrier mutates, and two carriers writing one
-  guest collection has no defined meaning — the same class this library measured
-  as twelve additions landing as eleven. ⚠️ **AND THEY APPEAR TO WORK**, which is
-  why this is written down rather than left to be discovered: a thread spawned
-  from a carrier is queued and answers `Finished` False, which is exactly what it
-  would answer if it were fine. Nothing refuses, so the doc comment is the only
-  thing standing between a consumer and a silent corruption.
+- ⚠️ **AN OFFLOADED BODY MAY USE `Sleep`, `CriticalSection` AND `Gate`, AND MAY
+  SHARE THE LAST TWO; IT MUST NOT USE `Spawn`, `Synchronize` OR `Queue`.** Those
+  three reach the scheduler's own collections, which the main carrier mutates,
+  and they appear to work: nothing refuses, so the doc comment is all that
+  stands between a consumer and a lost update.
+  ⚠️ **THE FIRST HALF OF THAT WAS CLAIMED AS MEASURED IN v0.5.0 AND WAS FALSE.**
+  What had been measured was a section created inside the body, which nobody else
+  could want. `prism` shared one: four carriers adding 20,000 each gave about
+  20,000 of 80,000, and a carrier's `TryEnter` answered True on a section the
+  main program held. **A lock tested without contention has not been tested.**
+  The cause was `Active`, which describes the main carrier and can be read from
+  any: a body took itself for whatever main was resuming. So an offloaded
+  `Sleep` also spun (1.61 s of CPU against 0.14) or raised `Only instances have
+  fields.`, and `Gate` raced. ⚠️ **Ask `Running ()`, never `Active`**, outside the
+  scheduler. `carrier var` would say the same and is deliberately not used: it
+  would move this unit's floor from 0.7.0 to 0.8.0, and through 0.8.5 it is not a
+  collector root in a program compiled without `-DALG_CARRIERS`.
+  `NOTES-THREADS.md` §5, Fault 6.
 - ⚠️ **READ THE DECLARATION THAT ALREADY EXISTS, WHEREVER IT LIVES — THREE
   HAND-WRITTEN SIGNATURES IN ONE DAY IS A HABIT AND NOT A LAPSE.** The rule
   below says to read `algol.h` for a runtime signature, and that was too narrow.
@@ -1329,10 +1333,10 @@ here spawns a **fresh program**, never forks.
 | `file` | whole-file: `ReadAll`, `WriteAll`, `AppendAll`, `ReadLines`, `WriteLines`, `Exists`, `IsDirectory`, `FileSize`, `Erase`, `Rename`, `CopyFile`; streaming: the `InFile` reader (`ReadLine`, `AtEnd`, `ReadBytes`) and the `OutFile` writer (`Write`, `WriteLine`, `WriteBytes`, `Flush`) with `AppendFile` inheriting it, each with `Position`, `Seek`, `Size` and an idempotent `Close`, no free-function aliases on any of them; `RecordFile` indexes fixed-width records by number — Turbo Pascal's `file of Record` with the width given rather than computed; directories through the `Directory` iterator and `Entries`, paths through `SplitPath` (answering a `PathParts`) and `FullPath`, which need no C at all; `fileffi.c` is C99 plus POSIX `dirent`, which mingw-w64 also ships — so it still cross-compiles for Windows | 43 | complete |
 | `strings` | `Trim`, `Upper`, `Lower`, `Repeat`, `Split`, `Join`, `Delete`, `Insert`, `Replace` — every one an `extension`, so each may be written `Trim (S)` or `S.Trim ()`; `Join`'s receiver is a List rather than a String; ASCII-only case, `Delete` and `Insert` total over any index, no C at all | 48 | complete |
 | `time` | `Now`, `UtcNow`, `At`, `UtcAt` answering a `DateTime` with `Text`; `UtcOffset`, `IsDaylightSaving`; `timeffi.c` is C89 `localtime_r`. `GetDate`/`GetTime`'s four `var` parameters become one returned object; `SetDate`/`SetTime` are absent, needing root | 9 | complete |
-| `threads` | virtual threads over the 0.7.0 coroutines, with the scheduler here: the `Thread` class (`Execute`, `Start`, `Terminate`/`Terminated`, `WaitFor`, `Finished`, `Synchronize`, `Queue`), `Spawn`, `Sleep`, `RunThreads`, `CriticalSection` (`Enter`, `TryEnter`, `Leave`) and a manual-reset `Gate` (`Signal`, `Reset`, `WaitFor`); one carrier, so nothing blocks and everything that waits gives way; `threadsffi.c` was **one** function, a nap, and now also carries the OS carrier layer -- `here`, `can_run`, `start`, `done`, `join`, `which` over `Handoff` and `alg_carrier_call`, a 32-slot table claimed by compare-exchange, and a **carrier pool** -- `start`, `submit`, `ran`, `queued`, `stop`, `which` over a 256-handle ring behind a mutex and a condition variable whose wait is declared blocking -- and **interlocked cells** addressed by index, `new`/`free`/`read`/`add`/`claim`/`swap` over a table of 256, `claim` being a compare-exchange so a thread can be owned by exactly one carrier; with a private `Parcel` in the unit so that what is parked is a catcher and never a consumer's body. The carriers' public surface is **`Offload (Body) : Job`**, an `extension` so `Body.Offload ()` chains, with `Job.Finished`/`WaitFor`/`Failure` and `CarriersAvailable ()`; the body runs on the calling execution where a processor has no carriers, so a program is correct on all three | 58 | complete |
+| `threads` | virtual threads over the 0.7.0 coroutines, with the scheduler here: the `Thread` class (`Execute`, `Start`, `Terminate`/`Terminated`, `WaitFor`, `Finished`, `Synchronize`, `Queue`), `Spawn`, `Sleep`, `RunThreads`, `CriticalSection` (`Enter`, `TryEnter`, `Leave`) and a manual-reset `Gate` (`Signal`, `Reset`, `WaitFor`); one carrier, so nothing blocks and everything that waits gives way; `threadsffi.c` was **one** function, a nap, and now also carries the OS carrier layer -- `here`, `can_run`, `start`, `done`, `join`, `which` over `Handoff` and `alg_carrier_call`, a 32-slot table claimed by compare-exchange, and a **carrier pool** -- `start`, `submit`, `ran`, `queued`, `stop`, `which` over a 256-handle ring behind a mutex and a condition variable whose wait is declared blocking -- and **interlocked cells** addressed by index, `new`/`free`/`read`/`add`/`claim`/`swap` over a table of 256, `claim` being a compare-exchange so a thread can be owned by exactly one carrier; with a private `Parcel` in the unit so that what is parked is a catcher and never a consumer's body. The carriers' public surface is **`Offload (Body) : Job`**, an `extension` so `Body.Offload ()` chains, with `Job.Finished`/`WaitFor`/`Failure` and `CarriersAvailable ()`; the body runs on the calling execution where a processor has no carriers, so a program is correct on all three | 63 | complete |
 | `dos` | `DiskFree`, `DiskSize` by path rather than drive number and unbounded rather than `LongInt`; `GetEnv`, `HasEnv`, `Environment` answering a List, `EnvName`/`EnvValue`; `Exec` through `posix_spawn` with an argument List and **no shell**; `dosffi.c` is POSIX, not C99 | 14 | complete |
 
-The Tests column is the unit's own `test` blocks, 646 in all — counted with
+The Tests column is the unit's own `test` blocks, 651 in all — counted with
 `grep -c "^test '"`, every one being top-level and single-quoted. `threads`
 added 34 of them on 2026-12-13, the last being the regression test for a
 liveness bug of its own that v0.4.0 shipped — see `NOTES-THREADS.md` §5c.
@@ -1519,6 +1523,11 @@ tapped build passed every instrument here: fourteen units on both processors,
 both compiled configurations, four sanitizer runs at 0 races, and L-14's own
 instruments, with L-14, L-15 and L-16 closed against it. 0.8.5 bundles library
 **v0.5.0**, which is the release `Offload` first shipped in.
+⚠️ **AND ON THE MACHINE THAT RECOMMENDATION IS ONLY GOOD FOR A SMALL PROGRAM.**
+With more than 256 globals or constants, `Offload` under `algvm` 0.8.5 crashes:
+`DEFECTS.md` **L-17**, reproduced here and open. Compiled is not affected. Every
+instrument listed above was green with it present, because every carrier test
+here is small.
 ⚠️ **What follows is kept as written, because the discipline in it is the
 point:** The floor for anything on a carrier
 is **0.8.1**, where the leave-side deadlock closed and carriers work at all. But

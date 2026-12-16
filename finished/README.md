@@ -37,3 +37,9 @@ library *asked for*; the compiler decided. Where the two differ the document
 says so at the top, and `DEFECTS.md` carries the measurements taken after the
 fact. `PROPOSAL-NUMBER-FORMATTING.md` also carries a correction to its own
 evidence, which is worth knowing before quoting its tables.
+
+`REPORT-CARRIERS.md` is a report made **to** this library rather than by it:
+`prism`, 2026-12-15, that a `CriticalSection` did not keep two carriers apart.
+Right on every point, and fixed for v0.5.1. The fix keeps the design of
+`REPORT-CARRIERS.patch` and departs from it in two places, which
+`NOTES-THREADS.md` §5, Fault 6, gives the reasons for.

@@ -711,6 +711,43 @@ failed at `MkDir`.
 
 ---
 
+### Fault 6 — a section did not keep two carriers apart
+
+Reported by `prism` on 2026-12-15 against library v0.5.0 and compiler 0.8.5, in
+`finished/REPORT-CARRIERS.md`, with a tested patch. Reproduced here before anything was
+changed, and wider than the report.
+
+| on v0.5.0, on the machine | before | after |
+| --- | --- | --- |
+| four carriers, 20,000 additions each in one section | 20,004 to 20,029 of 80,000 | 80,000 |
+| a carrier's `TryEnter` on a section main holds | True | False |
+| CPU of an offloaded `Sleep (1500)` while a thread runs on main | 1.61 s | 0.14 s |
+| offloaded `Sleep (0)` while main switches threads | raises, 4 jobs of 4 | clean |
+| `Gate` signalled from a carrier, sanitizer reports | 6 | 0 in three runs |
+
+The report found the first two and suspected the third from reading. The last
+two were found here.
+
+**Two causes.** `Active` describes the main carrier and every carrier can read
+it, so a body took itself for whatever thread main was resuming. And taking a
+section was a test followed by a set. Now `Running ()` answers `nil` off the main
+carrier, the holder is a carrier as well as a thread, and the fields of sections
+and gates are touched only under one interlocked cell.
+
+**Where this departs from the patch.** It made `Active` a `carrier var`, which
+raises the unit's floor from 0.7.0 to 0.8.0 for consumers who never offload, and
+which the same reporter's fourth core defect says is not a collector root in a
+program compiled without carriers. Comparing the carrier's slot answers the same
+question with neither cost. The patch also left `Gate` alone.
+
+**What it costs.** The latch keeps one of the 256 cells, so 255 jobs may be
+outstanding. A program that never offloads takes no latch.
+
+⚠️ **One of the five tests passed on the broken unit when first written.** It held
+the section in a thread and then waited with `Job.WaitFor`, which gives way, so
+the thread was not the one running when the carrier asked. It was caught by
+running the new tests over the old unit. All five are red there now.
+
 ### Fault 5 — a second wall-clock budget, this one in `REFERENCE.md`, and it fired
 
 Found 2026-12-15 on 0.8.2, in `crt.Delay`'s reference example. The example asks

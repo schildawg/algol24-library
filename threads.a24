@@ -40,11 +40,23 @@ unit threads;
 /// Every thread that has been started and not yet forgotten.
 private var Runnable : Any := [];
 
-/// The thread being resumed, and `nil` on the main carrier.
+/// The thread the main carrier is resuming, and `nil` where it is resuming none.
 ///
-/// This is what tells a waiting verb which execution it is on without asking
-/// the language, and it is the only state that distinguishes the two.
+/// Every carrier can read this and only the main one is described by it, so
+/// nothing but the scheduler reads it directly: `Running` is the question a
+/// verb means to ask.
 private var Active : Any := nil;
+
+/// The cell that keeps carriers apart while one reads or writes the fields of a
+/// section or a gate, or -1 while there is only one carrier.
+///
+/// One for all of them, since a cell comes back only by being given back and
+/// nothing tells a section that it has been dropped. It is held for a few
+/// statements and never across a wait.
+private var Latch : Integer := 0 - 1;
+
+/// The main carrier's slot, meaningful once `Latch` is a cell.
+private var Home : Integer := 0;
 
 /// Bodies `Queue` has handed to the main carrier, waiting for its next turn.
 private var Deferred : Any := [];
@@ -63,10 +75,48 @@ private var Deferred : Any := [];
 private function Nap (Millis : Integer) : Integer;
     external 'alg_libthreads_nap' in 'libthreadsffi.so';
 
+/// Which carrier this execution is on.
+///
+/// Only one exists until `Offload` starts a pool, so a program that never does
+/// asks the host nothing.
+private function Place () : Integer;
+begin
+    if Latch < 0 then Exit Home;
+
+    Exit CarrierHere ();
+end
+
+/// The thread this execution is, and `nil` for the main program or an offloaded
+/// body.
+///
+/// Threads never leave the main carrier, so on any other the answer is `nil`
+/// whatever `Active` holds at that moment. A `carrier var` would say the same
+/// and is not used: it would raise this unit's floor from 0.7.0 to 0.8.0.
+private function Running () : Any;
+begin
+    if Place () <> Home then Exit nil;
+
+    Exit Active;
+end
+
 /// Whether this execution is one of this unit's threads.
 private function OnThread () : Boolean;
 begin
-    Exit Active <> nil;
+    Exit Running () <> nil;
+end
+
+/// Takes the latch, where there is another carrier to keep out.
+private procedure TakeLatch ();
+begin
+    if Latch < 0 then Exit;
+
+    while CellClaim (Latch, 0, 1) = 0 do Nap (0);
+end
+
+/// Gives the latch back.
+private procedure DropLatch ();
+begin
+    if Latch >= 0 then CellSwap (Latch, 0);
 end
 
 // ------------------------------------------------------ the OS carrier
@@ -759,7 +809,7 @@ begin
     procedure WaitFor ();
     begin
         if this.Co = nil then raise 'Thread.WaitFor: this thread was never started.';
-        if Active = this then raise 'Thread.WaitFor: a thread cannot wait for itself.';
+        if Running () = this then raise 'Thread.WaitFor: a thread cannot wait for itself.';
 
         if OnThread () then
         begin
@@ -936,7 +986,7 @@ begin
     /// The cell is given back the first time the end is seen, so a program
     /// offloading steadily holds one cell per job still running rather than one
     /// per job ever made. A job whose end is never asked about keeps its cell,
-    /// of which there are 256.
+    /// of which there are 256, one of them this unit's own.
     ///
     /// # Examples
     /// `Offload Runs The Body Whether Or Not A Carrier Takes It`
@@ -1008,18 +1058,16 @@ end
 /// thread spawned from a carrier is queued and answers `Finished` False, which
 /// is what it would answer anyway, so nothing says no.
 ///
-/// `Sleep`, `CriticalSection` and `Gate` are different and are safe to a point.
-/// Their waiting paths ask `Yield ()` only where they are on one of this unit's
-/// threads, and an offloaded body is not, so they nap instead -- measured, a
-/// `Gate.WaitFor (200)` inside a carrier answers False after 0.20 s rather than
-/// giving way to a scheduler that is not there. A section contended between a
-/// carrier and a thread is still a section nothing will release until the main
-/// carrier turns, so it is the sharing that is unwise rather than the call.
+/// `Sleep`, `CriticalSection` and `Gate` are safe, and the last two may be
+/// shared: between offloaded bodies, and between one of those and the main
+/// program or a thread. An offloaded body has no scheduler to give way to, so
+/// where a thread would give way it naps. Sharing a section is how a body
+/// reads or changes something the rest of the program also does.
 ///
 /// Nothing the body raises escapes: it is kept in the Job's `Failure`.
 ///
 /// # Raises
-/// `Offload has no cell left ...` where 256 jobs are outstanding, and
+/// `Offload has no cell left ...` where 255 jobs are outstanding, and
 /// `Offload could not queue the work ...` where the carrier queue is full. Both
 /// are pressure a caller can see rather than a wait it cannot.
 ///
@@ -1033,7 +1081,7 @@ begin
     var Held := Parcel (Body);
     var Cell := CellNew (0);
 
-    if Cell < 0 then raise 'Offload has no cell left: 256 jobs are outstanding.';
+    if Cell < 0 then raise 'Offload has no cell left: 255 jobs are outstanding.';
 
     Held.Signal := Cell;
 
@@ -1043,7 +1091,23 @@ begin
         Exit Job (Held, Cell);
     end
 
-    if ThePool < 0 then ThePool := PoolStart (CpuCount ());
+    if ThePool < 0 then
+    begin
+        // The latch has to exist before a second carrier could want it.
+        if Latch < 0 then
+        begin
+            Home := CarrierHere ();
+            Latch := CellNew (0);
+
+            if Latch < 0 then
+            begin
+                CellFree (Cell);
+                raise 'Offload has no cell left: 255 jobs are outstanding.';
+            end
+        end
+
+        ThePool := PoolStart (CpuCount ());
+    end
 
     if ThePool < 0 then
     begin
@@ -1180,11 +1244,55 @@ end
 
 // ---------------------------------------------------------------- waiting on
 
+/// Whether this execution holds section S. The caller has the latch.
+private function HoldsIt (S : Any) : Boolean;
+begin
+    Exit (S.Held and (S.Carrier = Place ()) and (S.Holder = Running ())) as Boolean;
+end
+
+/// Whether some execution of this carrier holds section S.
+private function HeldHere (S : Any) : Boolean;
+begin
+    TakeLatch ();
+
+    var Answer := (S.Held and (S.Carrier = Place ())) as Boolean;
+
+    DropLatch ();
+
+    Exit Answer;
+end
+
+/// How many times gate G has been signalled.
+private function SignalsOf (G : Any) : Integer;
+begin
+    TakeLatch ();
+
+    var Answer := G.Signals as Integer;
+
+    DropLatch ();
+
+    Exit Answer;
+end
+
+/// Whether gate G stands open, or has been signalled since Seen was its count.
+private function Passable (G : Any, Seen : Integer) : Boolean;
+begin
+    TakeLatch ();
+
+    var Answer := (G.Open or (G.Signals <> Seen)) as Boolean;
+
+    DropLatch ();
+
+    Exit Answer;
+end
+
 /// A lock one execution holds at a time, re-entrant for the holder.
 ///
 /// With one carrier a section is not about memory but about a sequence: it
 /// keeps a second thread out of a stretch of work that gives way in the middle
-/// of it, which is where a half-finished change would otherwise be seen.
+/// of it, which is where a half-finished change would otherwise be seen. With
+/// several it is about memory too, and keeps offloaded bodies apart from each
+/// other and from the main carrier.
 ///
 /// Put `Leave` in a `finally`. A thread suspended inside a section that is
 /// then closed releases it only because the cleanup runs, and a section held
@@ -1197,12 +1305,16 @@ end
 /// 0.7.0
 class CriticalSection;
 var
-    /// Whether anybody holds it, which `Holder` alone cannot say -- the main
-    /// carrier's `Active` is `nil`, and so is a free section's holder.
+    /// Whether anybody holds it, which `Holder` alone cannot say: it is `nil`
+    /// for the main program, for an offloaded body and for a free section.
     Held : Boolean;
 
-    /// The execution holding it: a `Thread`, or `nil` for the main program.
+    /// The thread holding it, or `nil` for the main program or an offloaded
+    /// body, which `Carrier` tells apart.
     Holder : Any;
+
+    /// The carrier the holder is on.
+    Carrier : Integer;
 
     /// How many times the holder has entered without leaving.
     Depth : Integer;
@@ -1212,13 +1324,20 @@ begin
     begin
         this.Held := False;
         this.Holder := nil;
+        this.Carrier := 0;
         this.Depth := 0;
     end
 
     /// Whether this execution is the one holding it.
     function Mine () : Boolean;
     begin
-        Exit (this.Held and (this.Holder = Active)) as Boolean;
+        TakeLatch ();
+
+        var Answer := HoldsIt (this);
+
+        DropLatch ();
+
+        Exit Answer;
     end
 
     /// Takes the section if it is free or already this execution's.
@@ -1230,35 +1349,52 @@ begin
     /// `TryEnter Answers False Rather Than Waiting`
     function TryEnter () : Boolean;
     begin
-        if this.Mine () then
+        var Taken := False;
+
+        TakeLatch ();
+
+        if HoldsIt (this) then
         begin
             this.Depth := (this.Depth + 1) as Integer;
-
-            Exit True;
+            Taken := True;
+        end
+        else if not this.Held then
+        begin
+            this.Held := True;
+            this.Holder := Running ();
+            this.Carrier := Place ();
+            this.Depth := 1;
+            Taken := True;
         end
 
-        if this.Held then Exit False;
+        DropLatch ();
 
-        this.Held := True;
-        this.Holder := Active;
-        this.Depth := 1;
-
-        Exit True;
+        Exit Taken;
     end
 
-    /// Takes the section, giving way until it is free.
+    /// Takes the section, waiting until it is free.
+    ///
+    /// A thread gives way while it waits. An execution with nothing to give way
+    /// to naps instead where the holder is on another carrier, since that holder
+    /// runs whether or not this one does.
     ///
     /// # Raises
-    /// If the section is held and this execution cannot give way, since then
-    /// nothing could ever release it.
+    /// If the section is held on this carrier and this execution cannot give
+    /// way, since then nothing could ever release it.
     ///
     /// # Examples
     /// `A Section Held Across A Yield Keeps A Second Thread Out`
+    /// `A Section Held On Another Carrier Is Waited For`
     procedure Enter ();
     begin
         while not this.TryEnter () do
             if not Yield () then
-                raise 'CriticalSection.Enter: the section is held and this execution cannot give way.';
+            begin
+                if HeldHere (this) then
+                    raise 'CriticalSection.Enter: the section is held and this execution cannot give way.';
+
+                Nap (1);
+            end
     end
 
     /// Releases one level of the section.
@@ -1270,16 +1406,25 @@ begin
     /// `Leaving A Section Not Held Is Refused`
     procedure Leave ();
     begin
-        if not this.Mine () then
-            raise 'CriticalSection.Leave: this execution does not hold the section.';
+        TakeLatch ();
 
-        this.Depth := (this.Depth - 1) as Integer;
+        var Ours := HoldsIt (this);
 
-        if this.Depth = 0 then
+        if Ours then
         begin
-            this.Held := False;
-            this.Holder := nil;
+            this.Depth := (this.Depth - 1) as Integer;
+
+            if this.Depth = 0 then
+            begin
+                this.Held := False;
+                this.Holder := nil;
+            end
         end
+
+        DropLatch ();
+
+        if not Ours then
+            raise 'CriticalSection.Leave: this execution does not hold the section.';
     end
 end
 
@@ -1318,14 +1463,22 @@ begin
     /// Opens the gate and counts the signal.
     procedure Signal ();
     begin
+        TakeLatch ();
+
         this.Open := True;
         this.Signals := (this.Signals + 1) as Integer;
+
+        DropLatch ();
     end
 
     /// Shuts the gate, without undoing a signal anybody is already waiting on.
     procedure Reset ();
     begin
+        TakeLatch ();
+
         this.Open := False;
+
+        DropLatch ();
     end
 
     /// Waits up to Millis for the gate, answering whether it was let through.
@@ -1337,15 +1490,12 @@ begin
     /// `A Gate Reset While A Thread Waits Does Not Lose The Wakeup`
     function WaitFor (Millis : Integer) : Boolean;
     begin
-        if this.Open then Exit True;
-
-        var Seen := this.Signals;
+        var Seen := SignalsOf (this);
         var Until := clock () + Millis / 1000.0;
 
         while True do
         begin
-            if this.Open then Exit True;
-            if this.Signals <> Seen then Exit True;
+            if Passable (this, Seen) then Exit True;
             if clock () >= Until then Exit False;
 
             if not Yield () then Nap (1);
@@ -3541,5 +3691,183 @@ begin
     for var W in Works do
     begin
         AssertEqual (Expected, W.Total);
+    end
+end
+
+/// Work for the tests that share a section, a gate or the clock with a carrier.
+private class SharedWork;
+var
+    /// The section every one of these takes.
+    Guard : Any;
+
+    /// The gate that says this one has got as far as it means to.
+    Reached : Any;
+
+    /// What the section guards. Shared on purpose: it is wrong without it.
+    Total : Integer;
+
+    /// What `TryEnter` answered, and `nil` until it has been asked.
+    Took : Any;
+
+begin
+    constructor Init ();
+    begin
+        this.Guard := CriticalSection ();
+        this.Reached := Gate ();
+        this.Total := 0;
+        this.Took := nil;
+    end
+
+    /// Adds two thousand to the total, one at a time inside the section.
+    procedure AddMany ();
+    begin
+        for var I := 1; I <= 2000; I := I + 1 do
+        begin
+            this.Guard.Enter ();
+
+            try
+                this.Total := (this.Total + 1) as Integer;
+            finally
+                this.Guard.Leave ();
+            end
+        end
+    end
+
+    /// Asks for the section once, and gives back what it was given.
+    procedure Ask ();
+    begin
+        this.Took := this.Guard.TryEnter ();
+
+        if this.Took then this.Guard.Leave ();
+    end
+
+    /// Says it is about to wait for the section, then does.
+    procedure WaitForIt ();
+    begin
+        this.Reached.Signal ();
+        this.Guard.Enter ();
+
+        try
+            this.Total := (this.Total + 1) as Integer;
+        finally
+            this.Guard.Leave ();
+        end
+    end
+
+    /// Sleeps many times over, for as long as a thread switches elsewhere.
+    procedure SleepOften ();
+    begin
+        for var I := 1; I <= 2000; I := I + 1 do Sleep (0);
+    end
+end
+
+test 'A Section Keeps Offloaded Bodies Apart';
+begin
+    var W := SharedWork ();
+    var Jobs := [];
+
+    for var N := 1; N <= 4; N := N + 1 do Jobs.Add (Offload (W.AddMany));
+
+    for var J in Jobs do
+    begin
+        AssertEqual (True, J.WaitFor (60000));
+        AssertEqual (nil, J.Failure ());
+    end
+
+    AssertEqual (4 * 2000, W.Total);
+end
+
+test 'A Section Held Here Refuses A Carrier';
+begin
+    var W := SharedWork ();
+
+    W.Guard.Enter ();
+
+    AssertEqual (True, Offload (W.Ask).WaitFor (20000));
+
+    // Where the body ran on this execution it is the holder, and re-enters.
+    AssertEqual (not CarriersAvailable (), W.Took);
+
+    W.Guard.Leave ();
+
+    AssertEqual (True, Offload (W.Ask).WaitFor (20000));
+    AssertEqual (True, W.Took);
+end
+
+test 'A Section Held By A Thread Refuses A Carrier';
+begin
+    Quiesce ();
+
+    var W := SharedWork ();
+
+    procedure Hold ();
+    begin
+        W.Guard.Enter ();
+
+        try
+            // Not `WaitFor`, which gives way: this thread has to be the one
+            // running while the carrier asks, or there is nothing to mistake.
+            var J := Offload (W.Ask);
+
+            for var I := 1; I <= 4000; I := I + 1 do
+                if not J.Finished () then Nap (5);
+        finally
+            W.Guard.Leave ();
+        end
+    end
+
+    Spawn (Hold).WaitFor ();
+
+    AssertEqual (not CarriersAvailable (), W.Took);
+end
+
+test 'A Section Held On Another Carrier Is Waited For';
+begin
+    var W := SharedWork ();
+
+    W.Guard.Enter ();
+
+    var J := Offload (W.WaitForIt);
+
+    AssertEqual (True, W.Reached.WaitFor (20000));
+
+    if CarriersAvailable () then
+    begin
+        // Long enough to be refused and come back for it. The total is what
+        // would show the section had let it past.
+        Nap (20);
+        AssertEqual (0, W.Total);
+        AssertEqual (False, J.Finished ());
+    end
+
+    W.Guard.Leave ();
+
+    AssertEqual (True, J.WaitFor (20000));
+    AssertEqual (nil, J.Failure ());
+    AssertEqual (1, W.Total);
+end
+
+test 'Sleep In An Offloaded Body Does Not Mistake Itself For A Thread';
+begin
+    Quiesce ();
+
+    var W := SharedWork ();
+    var Jobs := [];
+
+    for var N := 1; N <= 4; N := N + 1 do Jobs.Add (Offload (W.SleepOften));
+
+    // A thread that gives way throughout, so that what the main carrier is
+    // resuming changes between one statement of a body and the next.
+    procedure GiveWay ();
+    begin
+        for var I := 1; I <= 20000; I := I + 1 do Sleep (0);
+    end
+
+    Spawn (GiveWay).WaitFor ();
+
+    for var J in Jobs do
+    begin
+        AssertEqual (True, J.WaitFor (60000));
+        AssertEqual (nil, J.Failure ());
     end
 end
