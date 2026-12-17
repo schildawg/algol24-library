@@ -1518,8 +1518,9 @@ in units and in `REFERENCE.md` examples. 0.3.1 is where `Fields`, `TypeOf`,
 **not** use `New`, so L-6 never applied to it, and claiming 0.3.2 on its
 account would be wrong.
 
-⚠️ **FOR `Offload`, RECOMMEND 0.8.10 OR LATER, WITH LIBRARY v0.5.3.** 0.8.10
-and 0.8.11 were verified from the tap by every instrument here. In every release before 0.8.10 a carrier
+⚠️ **FOR `Offload`, RECOMMEND 0.8.10 OR LATER, WITH LIBRARY v0.5.3.** 0.8.10,
+0.8.11 and 0.8.12 were verified from the tap by every instrument here, and
+`./carriers.sh` itself needs 0.8.12. In every release before 0.8.10 a carrier
 can answer the **wrong `Length`** for a non-ASCII text another carrier made, with
 no error: compiled on 0.8.8, `testdata/texts.a24` gets 9,236 of 160,000 wrong on
 every run. The same release gives back the memory of carriers that have ended and
@@ -1578,7 +1579,7 @@ a line added to their own program's output. Advice, not a floor.
 
 The twelve units other than `reflect` are verified working on **0.2.4**,
 **0.3.0**, **0.3.1**, **0.3.2**, **0.4.1**, **0.6.0**, **0.6.1**, **0.7.0**,
-**0.7.1**, **0.7.2**, **0.7.3**, **0.7.4**, **0.7.7**, **0.8.0**, **0.8.1**, **0.8.2**, **0.8.3**, **0.8.4**, **0.8.5**, **0.8.6**, **0.8.7**, **0.8.8**, **0.8.10** and **0.8.11**, which is current (0.8.9 was never run here) — 0.3.0 unified
+**0.7.1**, **0.7.2**, **0.7.3**, **0.7.4**, **0.7.7**, **0.8.0**, **0.8.1**, **0.8.2**, **0.8.3**, **0.8.4**, **0.8.5**, **0.8.6**, **0.8.7**, **0.8.8**, **0.8.10**, **0.8.11** and **0.8.12**, which is current (0.8.9 was never run here) — 0.3.0 unified
 Char and String equality and broke nothing here, because this library had
 worked around the seam at 44 sites rather than being bitten by it a fifth time;
 0.3.1 added reflection; 0.3.2 closed **L-4, L-5 and L-6**, emptying

@@ -33,7 +33,7 @@ begin
     end
 end
 
-var Wrong := 0;
+var Total := 0;
 
 for var Seed := 0; Seed < 100; Seed := Seed + 1 do
 begin
@@ -44,9 +44,9 @@ begin
         if not Offload (Made.Measure).WaitFor (60000) then WriteLn ('late');
     end
 
-    Wrong := Wrong + Made.Wrong;
+    Total := Total + Made.Wrong;
     Made := nil;
     Collect ();
 end
 
-WriteLn (Str (Wrong) + ' wrong of 160000');
+WriteLn (Str (Total) + ' wrong of 160000');

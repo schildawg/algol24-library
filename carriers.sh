@@ -124,12 +124,8 @@ fi
 # carrier's copy on every run of ended.a24 with the suite clean beside it.
 if [ -z "$TSAN" ] && [ "$UNIT" = "threads.a24" ]; then
     AFLAGS="-std=c11 -O1 -g -fsanitize=address -fno-omit-frame-pointer"
-    # ⚠️ No stack markers in the program, though the shim keeps them. A finished
-    # coroutine leaves its own on a stack the next one is given, and that is
-    # reported as an overflow: a program of nothing but coroutines does it on
-    # 0.8.8 and 0.8.11, and this suite first did on 0.8.11. What this looks for
-    # is in the heap, and is still found on 0.8.6.
-    NOSTACK="-mllvm -asan-stack=0"
+    # Stack markers need 0.8.12. Before it a new coroutine could be given a stack
+    # still marked by a finished one, which was reported as an overflow and was not.
     mkdir "$WORK/suite" "$WORK/ended"
     "$PROCESSOR_PATH" --compile --test --out="$WORK/suite" "$UNIT" 2>/dev/null
     "$PROCESSOR_PATH" --compile --out="$WORK/ended" testdata/ended.a24
@@ -137,7 +133,7 @@ if [ -z "$TSAN" ] && [ "$UNIT" = "threads.a24" ]; then
     for NAME in suite ended; do
         cp ./*ffi.so "$WORK/$NAME"/
         $CC $AFLAGS -dynamiclib -o "$WORK/$NAME/libthreadsffi.so" threadsffi.c
-        $CC $AFLAGS $NOSTACK -DALG_FFI -DALG_CARRIERS -o "$WORK/$NAME/run" "$WORK/$NAME"/*.c -lffi -lm -lpthread
+        $CC $AFLAGS -DALG_FFI -DALG_CARRIERS -o "$WORK/$NAME/run" "$WORK/$NAME"/*.c -lffi -lm -lpthread
         OUT=$(cd "$WORK/$NAME" && ./run 2>&1) && STATUS=0 || STATUS=$?
 
         case "$NAME" in
