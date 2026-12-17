@@ -1,0 +1,52 @@
+uses threads;
+
+// Carriers measuring texts the main program made, each round's collected before
+// the next is made, so that a new text stands where a carrier measured an old
+// one. Every text has the same number of bytes and not of characters. A carrier
+// that remembers a length past its text answers the old one. Run by carriers.sh.
+
+class Round;
+public:
+var Texts : List := [];
+var Lengths : List := [];
+var Wrong : Integer := 0;
+begin
+    constructor Init (Seed : Integer);
+    begin
+        for var N := 0; N < 200; N := N + 1 do
+        begin
+            var Wide := (Seed * 7 + N) mod 20 + 1;
+            var Text := '';
+
+            for var K := 0; K < Wide; K := K + 1 do Text := Text + 'é';
+            for var K := Wide; K < 20; K := K + 1 do Text := Text + 'xx';
+
+            Texts.Add (Text);
+            Lengths.Add (40 - Wide);
+        end
+    end
+
+    procedure Measure ();
+    begin
+        for var N := 0; N < 200; N := N + 1 do
+            if Length (Texts[N] as String) <> Lengths[N] then Wrong := Wrong + 1;
+    end
+end
+
+var Wrong := 0;
+
+for var Seed := 0; Seed < 100; Seed := Seed + 1 do
+begin
+    var Made := Round (Seed);
+
+    for var K := 0; K < 8; K := K + 1 do
+    begin
+        if not Offload (Made.Measure).WaitFor (60000) then WriteLn ('late');
+    end
+
+    Wrong := Wrong + Made.Wrong;
+    Made := nil;
+    Collect ();
+end
+
+WriteLn (Str (Wrong) + ' wrong of 160000');

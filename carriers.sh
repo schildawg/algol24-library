@@ -105,6 +105,19 @@ if [ -z "$TSAN" ] && [ "$UNIT" = "threads.a24" ]; then
     fi
 fi
 
+# ⚠️ Compiled, because that is where it shows: 0.8.8 answered 9,236 of these
+# lengths wrongly on every compiled run and none on the machine, with every test
+# in the library passing on both. Fixed in 0.8.10.
+if [ -z "$TSAN" ] && [ "$UNIT" = "threads.a24" ]; then
+    mkdir "$WORK/texts"
+    "$PROCESSOR_PATH" --compile --out="$WORK/texts" testdata/texts.a24
+    cp ./*ffi.so "$WORK/texts"/
+    $CC $FLAGS -DALG_FFI -DALG_CARRIERS -o "$WORK/texts/texts" "$WORK/texts"/*.c -lffi -lm -lpthread
+    OUT=$(cd "$WORK/texts" && ./texts 2>&1) || true
+    echo "  lengths of texts another carrier made: $OUT"
+    [ "$OUT" = "0 wrong of 160000" ] || FAILED=1
+fi
+
 # ⚠️ Memory read after it was freed is not a race, so TSan says nothing about it.
 # The unit's own tests cannot show the fault this is here for either: it needs a
 # program with a `carrier var`, and `threads` has none. 0.8.6 read an ended
