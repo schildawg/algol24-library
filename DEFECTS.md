@@ -14,7 +14,7 @@ Three kinds of thing, and the distinction matters:
 
 ## Defects
 
-None open, as of 2026-12-16 on 0.8.8.
+None open, as of 2026-12-16 on 0.8.10.
 
 ## Closed
 
