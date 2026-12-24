@@ -840,6 +840,28 @@ delay is bounded rather than infinite. Recorded here, where Fault 4 already is.
 
 ### Fault 4 — a wall-clock budget in a test is a claim about the processor's speed
 
+**FIXED 2026-12-24, at the user's direction**, after the core found it failing
+with `algvm --collect 1`, and two other tests with it. The test now times
+`Sleep (0); Sleep (-1)` against two calls of an empty procedure, five pairs a
+try, and takes the fastest of twenty tries of each. `Sleep` may take eight times
+the empty calls' time and 5 ms over. Measured on 0.8.12:
+
+| five pairs | ordinary | collect every 100 | every 10 | every 1 |
+| --- | --- | --- | --- | --- |
+| `Sleep` | 0 ms (empty calls 0) | 0 (0) | 5 (1) | 53 (13) |
+| a `Sleep` that naps 1 ms a call | 14 to 15 | 15 | 20 | 68 |
+
+The napping `Sleep` fails the test at every pace but the last, and the real one
+passes at all four. Collecting at every instruction is where a nap is no longer
+caught, and the comment in the test says so. The two others were the same kind
+of fault: `A Full Queue Is Refused Rather Than Waited On` let its work nap 50 ms,
+so a queue filled slowly enough drained as it filled (263 accepted where 257 is
+the most), and now holds the work until every submission is made; and
+`A Section Keeps Offloaded Bodies Apart` waited 60 s for work that took 310 s,
+and now waits ten minutes.
+
+The account below is as it was written.
+
 Found 2026-12-13 while verifying 0.7.4, in
 `Sleep Of Zero Gives Way Once And Does Nothing On The Main Carrier`. Its first
 assertion is `AssertTrue (clock () - Before < 0.010)` over

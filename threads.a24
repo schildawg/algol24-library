@@ -2705,18 +2705,55 @@ begin
     AssertTrue (clock () - Before >= 0.008);
 end
 
+/// Does nothing, as a measure of what calling a procedure costs.
+private procedure Idle (Millis : Integer);
+begin
+end
+
 /// `Sleep (0)` offers a turn without waiting for a clock, and costs nothing at
 /// all on the main carrier.
 test 'Sleep Of Zero Gives Way Once And Does Nothing On The Main Carrier';
 begin
     Quiesce ();
 
-    var Before := clock ();
+    // Measured against calls that do nothing, in the same conditions, and the
+    // fastest of several tries of each: a fixed budget was a claim about the
+    // machine's speed, and a collection landing in one try spoiled it. Sleep
+    // runs more instructions than an empty call -- four times the time, on a
+    // machine collecting at every instruction -- so it is allowed eight, and
+    // 5 ms over. A Sleep that napped a millisecond a call took 15 ms more than
+    // that at every pace, which this catches at an ordinary one.
+    var Asleep := 1000.0;
+    var Idled := 1000.0;
 
-    Sleep (0);
-    Sleep (-1);
+    for var Attempt := 1; Attempt <= 20; Attempt := Attempt + 1 do
+    begin
+        var Before := clock ();
 
-    AssertTrue (clock () - Before < 0.010);
+        for var K := 1; K <= 5; K := K + 1 do
+        begin
+            Sleep (0);
+            Sleep (-1);
+        end
+
+        var Took := clock () - Before;
+
+        if Took < Asleep then Asleep := Took;
+
+        Before := clock ();
+
+        for var K := 1; K <= 5; K := K + 1 do
+        begin
+            Idle (0);
+            Idle (-1);
+        end
+
+        Took := clock () - Before;
+
+        if Took < Idled then Idled := Took;
+    end
+
+    AssertTrue (Asleep < Idled * 8 + 0.005);
 
     var N := 0;
 
@@ -2995,10 +3032,24 @@ begin
     end
 end
 
-/// A body that naps, so a queue can be seen full before it drains.
-private procedure PoolSlowBody ();
+/// Pool work that does not finish until it is let go, so a queue can be seen
+/// full before any of it drains, however slowly the queue was filled.
+private class PoolHeld;
+var
+    /// The cell that lets the work go, nonzero once it may finish.
+    Release : Integer;
+
 begin
-    Nap (50);
+    constructor Init (Release : Integer);
+    begin
+        this.Release := Release;
+    end
+
+    /// Waits for the release, giving the carrier back between looks.
+    procedure Run ();
+    begin
+        while CellRead (this.Release) = 0 do Nap (1);
+    end
 end
 
 test 'Submitting To The Pool With Nothing Running Is Refused';
@@ -3151,10 +3202,14 @@ begin
         Exit;
     end
 
-    // One carrier, and bodies that nap 50 ms. Draining the queue therefore
-    // takes seconds where filling it takes milliseconds, so the margin is not
-    // a claim about this machine's speed.
+    // One carrier, and work that does not finish until every submission has
+    // been made. So the carrier holds at most one item while the queue fills,
+    // however long filling it takes: a body that only napped was drained as it
+    // filled on a machine slowed enough, which made this a claim about speed.
     ReleasePool ();
+
+    var Release := CellNew (0);
+    var Held := PoolHeld (Release);
 
     AssertEqual (1, PoolStart (1));
 
@@ -3164,7 +3219,7 @@ begin
 
         for var I := 1; I <= 300; I := I + 1 do
         begin
-            var P := Parcel (PoolSlowBody);
+            var P := Parcel (Held.Run);
             var R := PoolSubmit (Handoff (P.Run));
 
             if R = 0 then Accepted := Accepted + 1;
@@ -3178,7 +3233,10 @@ begin
         AssertTrue (Accepted >= 256);
         AssertTrue (Accepted <= 257);
     finally
+        // Let the work go before stopping, or the stop waits on it for good.
+        CellSwap (Release, 1);
         ReleasePool ();
+        CellFree (Release);
     end
 end
 
@@ -3807,9 +3865,12 @@ begin
 
     for var N := 1; N <= 4; N := N + 1 do Jobs.Add (Offload (W.AddMany));
 
+    // Ten minutes, against about a third of a second at an ordinary pace: a
+    // machine collecting at every instruction took 310 s. The limit is there
+    // so that a section that never lets go fails rather than hangs.
     for var J in Jobs do
     begin
-        AssertEqual (True, J.WaitFor (60000));
+        AssertEqual (True, J.WaitFor (600000));
         AssertEqual (nil, J.Failure ());
     end
 
