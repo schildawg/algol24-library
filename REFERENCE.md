@@ -7606,6 +7606,10 @@ just a character.
 
 An empty list writes an empty file, and an empty file reads back as no lines.
 
+`ReadLines` takes time in proportion to the file's size. Through library
+v0.5.3 it searched the text with `Pos` and was quadratic: a 27.6 MB file of
+350,524 lines took 547 s compiled, where it now takes well under a second.
+
 Raises [`ReadAll`](#readall)'s messages.
 
 **See also**

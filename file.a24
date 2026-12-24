@@ -288,6 +288,24 @@ end
 /// `A File Written Can Be Read Back`
 function ReadAll (Path : String) : String;
 begin
+    var B := ReadBytesOf (Path);
+
+    try
+        Exit B.Text;
+    except
+        raise 'ReadAll: ''' + Path + ''' is not text.';
+    end
+end
+
+/// Every byte of a file, in a Buffer sized exactly to them.
+///
+/// Private to this unit: what `ReadAll` and `ReadLines` both read through, so
+/// that the two refuse a file the same way.
+///
+/// # Raises
+/// `ReadAll: cannot read '<path>'.`
+private function ReadBytesOf (Path : String) : Buffer;
+begin
     // Built on InFile, which is the point of having it: the streaming
     // primitive is what makes this correct, so this is the convenience layer
     // and not the foundation. A pipe can be neither re-opened nor seeked, so
@@ -339,11 +357,7 @@ begin
     // buffer larger than its contents would refuse on its own trailing zeros.
     B.Resize (Got);
 
-    try
-        Exit B.Text;
-    except
-        raise 'ReadAll: ''' + Path + ''' is not text.';
-    end
+    Exit B;
 end
 
 /// The lines of a text file, without their newlines.
@@ -353,6 +367,12 @@ end
 /// is dropped, so a file written on Windows reads the same as one written
 /// here.
 ///
+/// The time it takes grows with the file and no faster. Each line is found
+/// by its newline byte in C and taken out with `GetText`, which counts bytes
+/// rather than characters. Searching the text with `Pos` instead, which is
+/// how this was written through library v0.5.3, made it quadratic: 547 s for a
+/// 27.6 MB file of 350,524 lines, compiled, against 0.3 s for this.
+///
 /// # Raises
 /// `ReadAll`'s messages.
 ///
@@ -360,52 +380,48 @@ end
 /// `Lines Come Back Without Their Newlines`
 function ReadLines (Path : String) : List;
 begin
-    Exit SplitLines (ReadAll (Path));
-end
-
-/// Splits text into lines, on either newline convention.
-///
-/// Private to this unit, and separate from `ReadLines` so the splitting can be
-/// tested without a file to read.
-///
-/// It finds each newline with `Pos` from where the last one left off, rather
-/// than walking the text a character at a time into a Buffer, which is what it
-/// did first. That walk appended per character, built a fresh Buffer and String
-/// per line, and re-evaluated `Length (Text)` in the loop condition: measured
-/// over a 219 KB file of 3143 lines, about 5.3 s against about 0.17 s for this,
-/// the same lines out of both. `Split` in `strings` already scanned this way,
-/// for the reason `CLAUDE.md` gives -- check the built-in table before writing
-/// a loop that walks a string.
-function SplitLines (Text : String) : List;
-begin
+    var B     := ReadBytesOf (Path);
     var Lines := [];
-    var Span  := Length (Text);
-    var From  := 0;
 
-    while From < Span do
-    begin
-        var At := Pos (Text, #10, From);
+    // The whole file is read before any line is made, so a 29 MB file holds
+    // 29 MB here briefly. Freed on the way out, whether or not it was text.
+    try
+        var Size := B.Length;
 
-        // No newline left, so the remainder is the last line. Reaching here
-        // at all means there is something in it, which is what keeps a
-        // trailing newline from inventing an empty one.
-        if At < 0 then
+        // GetText answers a zero byte where Text refuses one, so a file that
+        // is not text has to be refused here, as ReadAll refuses it.
+        if RawScan (B.Address, 0, Size, 0) >= 0 then
+            raise 'ReadAll: ''' + Path + ''' is not text.';
+
+        var From := 0;
+
+        while From < Size do
         begin
-            Lines.Add (Copy (Text, From, Span - From));
+            var At := RawScan (B.Address, From, Size - From, 10);
 
-            Exit Lines;
+            // No newline left, so the rest is the last line. Reaching here at
+            // all means there is something in it, which is what keeps a
+            // trailing newline from inventing an empty one.
+            if At < 0 then
+            begin
+                Lines.Add (B.GetText (From, Size - From));
+
+                break;
+            end
+
+            var Stop := At;
+
+            // A carriage return immediately before a newline belongs to the
+            // newline, not to the line.
+            if Stop > From then
+              if B[Stop - 1] = 13 then Stop := Stop - 1;
+
+            Lines.Add (B.GetText (From, Stop - From));
+
+            From := At + 1;
         end
-
-        var Stop := At;
-
-        // A carriage return immediately before a newline belongs to the
-        // newline, not to the line.
-        if Stop > From then
-          if Text[Stop - 1] = #13 then Stop := Stop - 1;
-
-        Lines.Add (Copy (Text, From, Stop - From));
-
-        From := At + 1;
+    finally
+        B.Free ();
     end
 
     Exit Lines;
@@ -641,23 +657,82 @@ end
 
 test 'Either Newline Convention Reads The Same';
 begin
-    // Split without a file, which is why the splitting is its own function.
-    var Unix := SplitLines ('a' + #10 + 'b' + #10);
-    var Dos  := SplitLines ('a' + #13 + #10 + 'b' + #13 + #10);
+    WriteAll (Scratch, 'a' + #10 + 'b' + #10);
+
+    var Unix := ReadLines (Scratch);
+
+    WriteAll (Scratch, 'a' + #13 + #10 + 'b' + #13 + #10);
+
+    var Dos := ReadLines (Scratch);
 
     AssertEqual (2, Unix.Length);
     AssertEqual (2, Dos.Length);
     AssertEqual (Str ('a'), Dos[0]);
     AssertEqual (Str ('b'), Dos[1]);
 
-    // A carriage return that is not before a newline is just a character.
-    var Lone := SplitLines ('a' + #13 + 'b');
+    // A carriage return that is not before a newline is just a character,
+    // the last one in the file included.
+    WriteAll (Scratch, 'a' + #13 + 'b' + #10 + 'c' + #13);
 
-    AssertEqual (1, Lone.Length);
+    var Lone := ReadLines (Scratch);
+
+    AssertEqual (2, Lone.Length);
     AssertEqual (3, Length (Lone[0]));
+    AssertEqual (2, Length (Lone[1]));
 
-    // Nothing at all is no lines.
-    AssertEqual (0, SplitLines ('').Length);
+    // Empty lines are lines, wherever they are.
+    WriteAll (Scratch, #10 + 'a' + #10 + #10 + 'b' + #10);
+
+    var Gaps := ReadLines (Scratch);
+
+    AssertEqual (4, Gaps.Length);
+    AssertEqual ('', Gaps[0]);
+    AssertEqual (Str ('a'), Gaps[1]);
+    AssertEqual ('', Gaps[2]);
+    AssertEqual (Str ('b'), Gaps[3]);
+
+    Erase (Scratch);
+end
+
+/// Lines are cut out by byte, so a character of more than one byte must come
+/// back whole, at the start, middle and end of a line.
+test 'Lines Keep Characters Of More Than One Byte';
+begin
+    WriteAll (Scratch, 'é' + #10 + 'caf' + 'é' + ' ✓' + #13 + #10 + '日本' + #10);
+
+    var L := ReadLines (Scratch);
+
+    AssertEqual (3, L.Length);
+    AssertEqual (Str ('é'), L[0]);
+    AssertEqual ('café ✓', L[1]);
+    AssertEqual (6, Length (L[1]));
+    AssertEqual ('日本', L[2]);
+    AssertEqual (2, Length (L[2]));
+
+    Erase (Scratch);
+end
+
+/// A zero byte is what a text file does not hold, and ReadLines refuses it
+/// with ReadAll's message, wherever in the file it is.
+test 'ReadLines Refuses A File That Is Not Text';
+begin
+    for var At in [0, 3, 6] do
+    begin
+        var Raw := Buffer (7);
+
+        for var I := 0; I < 7; I := I + 1 do Raw[I] := 97;
+
+        Raw[2] := 10;
+        Raw[At] := 0;
+        Raw.Save (Scratch);
+
+        var Message := '';
+
+        try ReadLines (Scratch); except on Err : String do Message := Err; end
+        AssertEqual ('ReadAll: ''' + Scratch + ''' is not text.', Message);
+    end
+
+    Erase (Scratch);
 end
 
 test 'Appending Adds To The End';
