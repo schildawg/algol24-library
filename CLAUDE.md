@@ -1336,8 +1336,9 @@ here spawns a **fresh program**, never forks.
 | `time` | `Now`, `UtcNow`, `At`, `UtcAt` answering a `DateTime` with `Text`; `UtcOffset`, `IsDaylightSaving`; `timeffi.c` is C89 `localtime_r`. `GetDate`/`GetTime`'s four `var` parameters become one returned object; `SetDate`/`SetTime` are absent, needing root | 9 | complete |
 | `threads` | virtual threads over the 0.7.0 coroutines, with the scheduler here: the `Thread` class (`Execute`, `Start`, `Terminate`/`Terminated`, `WaitFor`, `Finished`, `Synchronize`, `Queue`), `Spawn`, `Sleep`, `RunThreads`, `CriticalSection` (`Enter`, `TryEnter`, `Leave`) and a manual-reset `Gate` (`Signal`, `Reset`, `WaitFor`); one carrier, so nothing blocks and everything that waits gives way; `threadsffi.c` was **one** function, a nap, and now also carries the OS carrier layer -- `here`, `can_run`, `start`, `done`, `join`, `which` over `Handoff` and `alg_carrier_call`, a 32-slot table claimed by compare-exchange, and a **carrier pool** -- `start`, `submit`, `ran`, `queued`, `stop`, `which` over a 256-handle ring behind a mutex and a condition variable whose wait is declared blocking -- and **interlocked cells** addressed by index, `new`/`free`/`read`/`add`/`claim`/`swap` over a table of 256, `claim` being a compare-exchange so a thread can be owned by exactly one carrier; with a private `Parcel` in the unit so that what is parked is a catcher and never a consumer's body. The carriers' public surface is **`Offload (Body) : Job`**, an `extension` so `Body.Offload ()` chains, with `Job.Finished`/`WaitFor`/`Failure` and `CarriersAvailable ()`; the body runs on the calling execution where a processor has no carriers, so a program is correct on all three | 64 | complete |
 | `dos` | `DiskFree`, `DiskSize` by path rather than drive number and unbounded rather than `LongInt`; `GetEnv`, `HasEnv`, `Environment` answering a List, `EnvName`/`EnvValue`; `Exec` through `posix_spawn` with an argument List and **no shell**; `dosffi.c` is POSIX, not C99 | 14 | complete |
+| `profiler` | `ProfileStart`, `ProfileStop`, `ProfileMark`, `ProfileWrite`, `ProfileReset` over the runtime's `alg_profile_*` entry points of 0.9.0, each answering True where it did something and False where the runtime has no profiler; `profilerffi.c` finds the five by name with `dlsym` and answers 0 where they are absent, so the unit loads on any release; `uses file`, for its tests to read a report back | 10 | complete |
 
-The Tests column is the unit's own `test` blocks, 654 in all — counted with
+The Tests column is the unit's own `test` blocks, 664 in all — counted with
 `grep -c "^test '"`, every one being top-level and single-quoted. `threads`
 added 34 of them on 2026-12-13, the last being the regression test for a
 liveness bug of its own that v0.4.0 shipped — see `NOTES-THREADS.md` §5c.
@@ -1490,6 +1491,7 @@ it wrong.** `reflect` calls the reflection built-ins and nothing else does, so:
 | --- | --- |
 | a consumer of `threads` | **0.7.0**, and **0.8.1** for anything on a carrier — **0.8.10** or later recommended for `Offload` |
 | a consumer of `file` or `graph` | **0.6.0** |
+| a consumer of `profiler` | **0.6.0** to load, since it `uses file`; **0.9.0** for there to be a profiler |
 | a consumer of `reflect` | **0.3.1** |
 | any other unit | **0.1.6** |
 | `./test.sh`, which runs every unit | **0.7.0** |

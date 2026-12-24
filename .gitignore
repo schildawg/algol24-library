@@ -13,6 +13,7 @@ out/
 __pycache__/
 .DS_Store
 .file-unit-test*
+.profiler-unit-test*
 
 # ./test.sh runs the processor from a copy placed here, because [FUN-017] looks
 # beside the running binary first and that is the only way the suite reaches

@@ -138,6 +138,11 @@ Each example assumes the unit is reachable — run from the directory holding th
 | [`Play`](#play) | procedure and function | `sound` |
 | [`PlaySound`](#loadsound) | function | `sound` |
 | [`PollEvent`](#readevent) | function | `graph` and `crt` |
+| [`ProfileMark`](#profilemark) | function | `profiler` |
+| [`ProfileReset`](#profilereset) | function | `profiler` |
+| [`ProfileStart`](#profilestart) | function | `profiler` |
+| [`ProfileStop`](#profilestop) | function | `profiler` |
+| [`ProfileWrite`](#profilewrite) | function | `profiler` |
 | [`PutPixel`](#putpixel) | procedure, alias | `graph` |
 | [`Random`](#random) | function | `random` |
 | [`RandomInteger`](#randominteger) | function | `random` |
@@ -6958,6 +6963,333 @@ MS sounds 375 of 500 ms
 
 
 ---
+
+## ProfileMark
+
+**Function** (`profiler`)
+
+Records a labelled point in the profile's timeline.
+
+**Declaration**
+
+```algol24
+function ProfileMark (Label : String) : Boolean;
+```
+
+**Remarks**
+
+Answers True where the mark was recorded and False where the runtime has no
+profiler, in which case nothing happens. See `ProfileStart` for which runtimes
+those are.
+
+A mark is recorded whether or not the profile is counting, so one may be
+dropped before the first `ProfileStart` or after a `ProfileStop`. Each is one
+line of the report's timeline, beginning `mark` and ending `label=` and the
+label:
+
+```text
+mark  at=0.032 carrier=0 label=level 1 loaded
+```
+
+`at` is milliseconds from when the profile first started, and `carrier` is the
+carrier the call was made on. A newline in the label is written as a space,
+so that a mark stays one line. The label is copied during the call.
+
+Raises `ProfileMark: the profiler failed.` if the runtime reports a failure.
+
+**See also** `ProfileStart`, `ProfileWrite`, `ProfileReset`
+
+**Example**
+
+```algol24
+uses profiler;
+
+begin
+    ProfileStart ();
+
+    for var Level := 1; Level <= 3; Level := Level + 1 do
+    begin
+        // The work of loading a level would go here.
+        ProfileMark ('level ' + Str (Level) + ' loaded');
+    end
+
+    // A mark may be made after the count has stopped, and is still recorded.
+    var Stopped := ProfileStop ();
+
+    WriteLn ('a mark after the stop is taken: ', ProfileMark ('done') = Stopped);
+
+    ProfileReset ();
+end
+```
+
+```console
+a mark after the stop is taken: true
+```
+
+## ProfileReset
+
+**Function** (`profiler`)
+
+Forgets everything the profile has recorded, marks included.
+
+**Declaration**
+
+```algol24
+function ProfileReset () : Boolean;
+```
+
+**Remarks**
+
+Answers True where the profile was emptied and False where the runtime has no
+profiler.
+
+A profile that was counting goes on counting, from nothing, so a reset is how
+a program discards its start-up and keeps only the stretch after it. A report
+written after a reset holds nothing recorded before it.
+
+Raises `ProfileReset: the profiler failed.` if the runtime reports a failure.
+
+**See also** `ProfileStart`, `ProfileStop`, `ProfileWrite`
+
+**Example**
+
+```algol24
+uses profiler;
+uses file;
+
+function Mentions (Path : String, Word : String) : Boolean;
+begin
+    for var Line in ReadLines (Path) do
+        if Pos (Line, Word) >= 0 then Exit True;
+
+    Exit False;
+end
+
+begin
+    ProfileMark ('warming up');
+
+    // Everything before this is gone from any report written after it.
+    ProfileReset ();
+
+    ProfileMark ('the run itself');
+
+    var Written := ProfileWrite ('run.prof');
+    var Before  := False;
+    var After   := False;
+
+    if Written then
+    begin
+        Before := Mentions ('run.prof', 'warming up');
+        After  := Mentions ('run.prof', 'the run itself');
+
+        Erase ('run.prof');
+    end
+
+    WriteLn ('the mark before the reset is reported: ', Before);
+    WriteLn ('the mark after it is, where there is a report: ', After = Written);
+
+    ProfileReset ();
+end
+```
+
+```console
+the mark before the reset is reported: false
+the mark after it is, where there is a report: true
+```
+
+## ProfileStart
+
+**Function** (`profiler`)
+
+Begins counting into the runtime's profile, or goes on counting.
+
+**Declaration**
+
+```algol24
+function ProfileStart () : Boolean;
+```
+
+**Remarks**
+
+Answers True where the profile is now counting and False where the runtime
+has no profiler. The profiler is the runtime's and arrived in compiler 0.9.0.
+On an earlier release every routine of this unit does nothing and answers
+False, so a program may keep its calls and still run there. The answer is the
+only way to ask, and all five routines give the same one.
+
+Starting a profile that is already counting changes nothing. What was counted
+before a `ProfileStop` is kept and added to, so several stretches of a run can
+go into one report; `ProfileReset` is what empties it.
+
+Setting `ALG_PROFILE=path` in the environment profiles a whole run and writes
+the report at exit, with no change to the program. This unit is for a window
+of a run instead: the seconds around one event, not the minutes around them.
+
+On Linux a compiled program must be linked with `-rdynamic` for this unit to
+find the profiler in it. Without the flag nothing fails: every routine answers
+False, as on a runtime that has none. The interpreter and the bytecode machine
+need nothing, and neither does a compiled program on macOS.
+
+What a profile counts is the runtime's to decide and grows by release. In
+0.9.0 a report holds the collector's timeline and the program's marks.
+
+Raises `ProfileStart: the profiler failed.` if the runtime reports a failure.
+
+**See also** `ProfileStop`, `ProfileMark`, `ProfileWrite`, `ProfileReset`
+
+**Example**
+
+```algol24
+uses profiler;
+
+begin
+    // True on a runtime with a profiler and False on one without, so what
+    // this shows is the part that does not differ.
+    var Counting := ProfileStart ();
+
+    WriteLn ('starting again answers the same: ', ProfileStart () = Counting);
+
+    ProfileStop ();
+    ProfileReset ();
+end
+```
+
+```console
+starting again answers the same: true
+```
+
+## ProfileStop
+
+**Function** (`profiler`)
+
+Stops counting and keeps what was counted.
+
+**Declaration**
+
+```algol24
+function ProfileStop () : Boolean;
+```
+
+**Remarks**
+
+Answers True where there is a profiler and False where there is none.
+
+Stopping a profile that is not counting changes nothing. Nothing is forgotten:
+a later `ProfileStart` adds to what is there, and a `ProfileWrite` after the
+stop reports all of it. A mark made after the stop is still recorded.
+
+Raises `ProfileStop: the profiler failed.` if the runtime reports a failure.
+
+**See also** `ProfileStart`, `ProfileReset`, `ProfileWrite`
+
+**Example**
+
+```algol24
+uses profiler;
+
+function Busy (Rounds : Integer) : Integer;
+begin
+    var Total := 0;
+
+    for var I := 0; I < Rounds; I := I + 1 do Total := Total + I mod 7;
+
+    Exit Total;
+end
+
+begin
+    // Two stretches counted into one report, and the work between them left
+    // out of it.
+    ProfileStart ();
+    var First := Busy (1000);
+    ProfileStop ();
+
+    var Between := Busy (1000);
+
+    ProfileStart ();
+    var Second := Busy (1000);
+    var Counted := ProfileStop ();
+
+    WriteLn (First + Between + Second);
+    WriteLn ('stopping twice answers the same: ', ProfileStop () = Counted);
+
+    ProfileReset ();
+end
+```
+
+```console
+8991
+stopping twice answers the same: true
+```
+
+## ProfileWrite
+
+**Function** (`profiler`)
+
+Writes the profile so far to a file, as text.
+
+**Declaration**
+
+```algol24
+function ProfileWrite (Path : String) : Boolean;
+```
+
+**Remarks**
+
+Answers True where the report was written and False where the runtime has no
+profiler, in which case no file is made.
+
+The file is replaced if it exists. Writing forgets nothing and does not stop
+the count, so a program may write several times and each report holds
+everything up to its own moment. The report's first line is
+`# Algol-24 profile`; lines beginning `#` describe the run and the columns,
+and the timeline follows with one line for each mark and each stop of the
+collector.
+
+Raises `ProfileWrite: no path was given.` for an empty `Path`, with or without
+a profiler, and `ProfileWrite: cannot write '<path>'.` where the file cannot
+be made, such as in a directory that does not exist.
+
+**See also** `ProfileStart`, `ProfileMark`, `ProfileReset`
+
+**Example**
+
+```algol24
+uses profiler;
+uses file;
+
+begin
+    ProfileStart ();
+    ProfileMark ('landed');
+    ProfileStop ();
+
+    // A file is made exactly where there is a profiler to write one.
+    var Written := ProfileWrite ('land.prof');
+
+    WriteLn ('a report where there is a profiler: ', Exists ('land.prof') = Written);
+
+    if Written then
+    begin
+        // Its first line says what it is, whatever else it holds.
+        if ReadLines ('land.prof')[0] <> '# Algol-24 profile' then
+            WriteLn ('not a profile');
+
+        Erase ('land.prof');
+    end
+
+    try
+        ProfileWrite ('');
+    except
+        on Err : String do WriteLn (Err);
+    end
+
+    ProfileReset ();
+end
+```
+
+```console
+a report where there is a profiler: true
+ProfileWrite: no path was given.
+```
 
 ## PutModes
 

@@ -35,6 +35,7 @@ built.
 | `dos` | disk space, the environment, and running a program without a shell |
 | `threads` | virtual threads over the language's coroutines, with the scheduler here: a `Thread` to subclass, `Spawn`, `Sleep`, a critical section and a gate |
 | `reflect` | `Describe` and `SameContent`, over the reflection built-ins, each with a cycle guard |
+| `profiler` | the runtime's profile for a window of a run: start, stop, mark, write and reset, each doing nothing where the runtime has no profiler |
 | `testing` | `AssertNear`, for results whose exact bits are not guaranteed |
 
 `REFERENCE.md` documents every routine and constant, after the pattern of Turbo
@@ -53,6 +54,7 @@ Needs `algc` on the path (`brew install algol24`), a C compiler, and SDL2 for
 | --- | --- |
 | `threads` | **`0.7.0`**, where coroutines arrived |
 | `file` or `graph` | **`0.6.0`**, for `finally` — which is what stops a handle leaking when a read raises |
+| `profiler` | **`0.6.0`** to load, through `file`; **`0.9.0`** for there to be a profile |
 | `reflect` | **`0.3.1`**, where the reflection built-ins shipped |
 | any other unit | **`0.1.6`** |
 | `./test.sh`, which runs every unit | **`0.7.0`** |

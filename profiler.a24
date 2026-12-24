@@ -1,0 +1,400 @@
+/// The runtime's profile, for a window of a run.
+///
+/// Setting `ALG_PROFILE=path` profiles a whole run from outside and needs
+/// nothing here. This unit is for the part of a run worth looking at: a
+/// program starts counting where the interesting stretch begins, drops a
+/// labelled mark at each event, and writes the report when the stretch is
+/// over. A game binds the five to keys.
+///
+/// The profiler belongs to the runtime and arrived in 0.9.0. On a release
+/// before that, or a build without one, every routine here does nothing and
+/// answers False, so a program may leave its calls in and still run anywhere.
+/// The answer is the only way to tell, and it is the same for all five.
+///
+/// The report is text, written by the runtime. It begins with the line
+/// `# Algol-24 profile`, and each mark is a line of its timeline beginning
+/// `mark` and ending `label=` and the label. What else it holds is the
+/// runtime's to decide and grows from release to release.
+unit profiler;
+
+uses file;
+
+// ------------------------------------------------------------- the C behind
+
+/// Starts the runtime's profile counting and answers the runtime's word for
+/// what happened: 1 done, 0 no profiler, 2 failed.
+///
+/// Private to this unit, as the four below are. Each reaches the runtime's
+/// entry point by looking its name up, so the unit loads where there is none.
+private function RawStart () : Integer;
+    external 'alg_libprofiler_start' in 'libprofilerffi.so';
+
+/// Stops the count. Answers as `RawStart` does.
+private function RawStop () : Integer;
+    external 'alg_libprofiler_stop' in 'libprofilerffi.so';
+
+/// Forgets what was recorded. Answers as `RawStart` does.
+private function RawReset () : Integer;
+    external 'alg_libprofiler_reset' in 'libprofilerffi.so';
+
+/// Records a labelled point. Answers as `RawStart` does.
+private function RawMark (Label : String) : Integer;
+    external 'alg_libprofiler_mark' in 'libprofilerffi.so';
+
+/// Writes the report to a path. Answers as `RawStart` does, 2 being a path
+/// that could not be written.
+private function RawWrite (Path : String) : Integer;
+    external 'alg_libprofiler_write' in 'libprofilerffi.so';
+
+/// Turns the runtime's answer into this unit's: True for done, False for no
+/// profiler, and a raise for anything else.
+private function Done (Answer : Integer, Failure : String) : Boolean;
+begin
+    if Answer = 1 then Exit True;
+    if Answer = 0 then Exit False;
+
+    raise Failure;
+end
+
+// ---------------------------------------------------------------- the five
+
+/// Begins counting, or goes on counting, and answers whether there is a
+/// profiler to do it.
+///
+/// Starting a profile that is already counting changes nothing and answers
+/// the same. What was recorded before a `ProfileStop` is kept and added to,
+/// so a program may count several stretches into one report.
+///
+/// # Raises
+/// `ProfileStart: the profiler failed.`
+///
+/// # Examples
+/// `Starting And Stopping May Be Repeated`
+///
+/// # Since
+/// 0.9.0
+function ProfileStart () : Boolean;
+begin
+    Exit Done (RawStart (), 'ProfileStart: the profiler failed.');
+end
+
+/// Stops counting and keeps what was counted.
+///
+/// Stopping a profile that is not counting changes nothing and answers the
+/// same. A mark made after the stop is still recorded.
+///
+/// # Raises
+/// `ProfileStop: the profiler failed.`
+///
+/// # Examples
+/// `A Stop Keeps What Was Recorded`
+///
+/// # Since
+/// 0.9.0
+function ProfileStop () : Boolean;
+begin
+    Exit Done (RawStop (), 'ProfileStop: the profiler failed.');
+end
+
+/// Records a labelled point in the profile's timeline.
+///
+/// A mark is recorded whether or not the profile is counting, so one may be
+/// dropped before the first `ProfileStart`. The label is copied, and a
+/// newline in it is written as a space, a mark being one line of the report.
+///
+/// # Raises
+/// `ProfileMark: the profiler failed.`
+///
+/// # Examples
+/// `A Mark Is A Line Of The Report`
+///
+/// # Since
+/// 0.9.0
+function ProfileMark (Label : String) : Boolean;
+begin
+    Exit Done (RawMark (Label), 'ProfileMark: the profiler failed.');
+end
+
+/// Writes the report so far to a file, replacing it.
+///
+/// Nothing is forgotten and the count goes on if it was going, so a program
+/// may write more than once and each report holds everything up to its own
+/// moment. Where there is no profiler no file is made.
+///
+/// # Raises
+/// `ProfileWrite: no path was given.` for an empty Path, with or without a
+/// profiler.
+///
+/// `ProfileWrite: cannot write '<path>'.`
+///
+/// # Examples
+/// `A Report Begins With Its Heading`
+///
+/// # Since
+/// 0.9.0
+function ProfileWrite (Path : String) : Boolean;
+begin
+    // Refused here so that the call means the same on every release: the
+    // runtime refuses it too, but only a runtime with a profiler is asked.
+    if Path = '' then raise 'ProfileWrite: no path was given.';
+
+    Exit Done (RawWrite (Path), 'ProfileWrite: cannot write ''' + Path + '''.');
+end
+
+/// Forgets everything recorded, marks included.
+///
+/// A profile that was counting goes on counting, from nothing.
+///
+/// # Raises
+/// `ProfileReset: the profiler failed.`
+///
+/// # Examples
+/// `A Reset Forgets The Marks`
+///
+/// # Since
+/// 0.9.0
+function ProfileReset () : Boolean;
+begin
+    Exit Done (RawReset (), 'ProfileReset: the profiler failed.');
+end
+
+// -------------------------------------------------------------------- tests
+//
+// Every test here passes on a release with a profiler and on one without,
+// and asserts something on each side. A test cannot ask which it is on except
+// by calling, so each branches on an answer and the side without a profiler
+// asserts that nothing was done: no file, and the same answer from all five.
+
+/// Where the tests write their reports. Erased by each test that makes it.
+private const Report := '.profiler-unit-test.prof';
+
+/// Whether the report at Path has a mark line ending in Label.
+private function Marked (Path : String, Label : String) : Boolean;
+begin
+    var Ending := 'label=' + Label;
+
+    for var Line in ReadLines (Path) do
+    begin
+        if Pos (Line, 'mark') = 0 then
+          if Length (Line) >= Length (Ending) then
+            if Copy (Line, Length (Line) - Length (Ending), Length (Ending)) = Ending then
+              Exit True;
+    end
+
+    Exit False;
+end
+
+test 'All Five Agree Whether There Is A Profiler';
+begin
+    var Have := ProfileStart ();
+
+    try
+        AssertEqual (Have, ProfileMark ('agree'));
+        AssertEqual (Have, ProfileStop ());
+        AssertEqual (Have, ProfileWrite (Report));
+        AssertEqual (Have, ProfileReset ());
+
+        // The file is the evidence that the answer is not just a word.
+        AssertEqual (Have, Exists (Report));
+    finally
+        if Exists (Report) then Erase (Report);
+    end
+end
+
+test 'Starting And Stopping May Be Repeated';
+begin
+    var Have := ProfileStart ();
+
+    AssertEqual (Have, ProfileStart ());
+    AssertEqual (Have, ProfileStop ());
+    AssertEqual (Have, ProfileStop ());
+    AssertEqual (Have, ProfileStart ());
+    AssertEqual (Have, ProfileStop ());
+
+    ProfileReset ();
+end
+
+test 'A Report Begins With Its Heading';
+begin
+    ProfileReset ();
+
+    try
+        if ProfileWrite (Report) then
+        begin
+            var Lines := ReadLines (Report);
+
+            AssertTrue (Lines.Length > 0);
+            AssertEqual ('# Algol-24 profile', Lines[0]);
+        end
+        else
+            AssertTrue (not Exists (Report));
+    finally
+        if Exists (Report) then Erase (Report);
+    end
+end
+
+test 'A Mark Is A Line Of The Report';
+begin
+    ProfileReset ();
+
+    try
+        // Before any start, which is the case a reader would doubt.
+        if ProfileMark ('landed') then
+        begin
+            ProfileStart ();
+            ProfileMark ('second stage');
+            ProfileStop ();
+            ProfileWrite (Report);
+
+            AssertTrue (Marked (Report, 'landed'));
+            AssertTrue (Marked (Report, 'second stage'));
+
+            // And the helper can answer False, or the two above say nothing.
+            AssertTrue (not Marked (Report, 'never made'));
+        end
+        else
+        begin
+            AssertTrue (not ProfileWrite (Report));
+            AssertTrue (not Exists (Report));
+        end
+    finally
+        ProfileReset ();
+
+        if Exists (Report) then Erase (Report);
+    end
+end
+
+test 'A Label Keeps Its Characters And Loses Its Newlines';
+begin
+    ProfileReset ();
+
+    try
+        if ProfileMark ('café ✓') then
+        begin
+            ProfileMark ('two' + #10 + 'lines');
+            ProfileWrite (Report);
+
+            AssertTrue (Marked (Report, 'café ✓'));
+            AssertTrue (Marked (Report, 'two lines'));
+        end
+        else
+            AssertTrue (not ProfileMark ('two' + #10 + 'lines'));
+    finally
+        ProfileReset ();
+
+        if Exists (Report) then Erase (Report);
+    end
+end
+
+test 'A Stop Keeps What Was Recorded';
+begin
+    ProfileReset ();
+
+    try
+        if ProfileStart () then
+        begin
+            ProfileMark ('while counting');
+            ProfileStop ();
+            ProfileMark ('after the stop');
+            ProfileWrite (Report);
+
+            AssertTrue (Marked (Report, 'while counting'));
+            AssertTrue (Marked (Report, 'after the stop'));
+        end
+        else
+            AssertTrue (not ProfileStop ());
+    finally
+        ProfileReset ();
+
+        if Exists (Report) then Erase (Report);
+    end
+end
+
+test 'A Reset Forgets The Marks';
+begin
+    try
+        if ProfileMark ('to be forgotten') then
+        begin
+            ProfileWrite (Report);
+
+            AssertTrue (Marked (Report, 'to be forgotten'));
+
+            AssertTrue (ProfileReset ());
+
+            ProfileMark ('made afterwards');
+            ProfileWrite (Report);
+
+            AssertTrue (not Marked (Report, 'to be forgotten'));
+            AssertTrue (Marked (Report, 'made afterwards'));
+        end
+        else
+            AssertTrue (not ProfileReset ());
+    finally
+        ProfileReset ();
+
+        if Exists (Report) then Erase (Report);
+    end
+end
+
+test 'A Second Report Replaces The First';
+begin
+    ProfileReset ();
+
+    try
+        if ProfileMark ('first') then
+        begin
+            ProfileWrite (Report);
+            ProfileReset ();
+            ProfileMark ('second');
+            ProfileWrite (Report);
+
+            AssertTrue (not Marked (Report, 'first'));
+            AssertTrue (Marked (Report, 'second'));
+            AssertEqual ('# Algol-24 profile', ReadLines (Report)[0]);
+        end
+        else
+            AssertTrue (not Exists (Report));
+    finally
+        ProfileReset ();
+
+        if Exists (Report) then Erase (Report);
+    end
+end
+
+test 'ProfileWrite Refuses An Empty Path Everywhere';
+begin
+    var Message := '';
+
+    try
+        ProfileWrite ('');
+    except
+        on Err : String do Message := Err;
+    end
+
+    AssertEqual ('ProfileWrite: no path was given.', Message);
+end
+
+test 'ProfileWrite Raises Where It Cannot Write';
+begin
+    var Path    := '.profiler-unit-test-no-such-directory/report.prof';
+    var Message := '';
+    var Have    := False;
+
+    try
+        Have := ProfileWrite (Path);
+    except
+        on Err : String do Message := Err;
+    end
+
+    // With a profiler the write is tried and fails; without one it is never
+    // tried, so nothing is raised and nothing is claimed.
+    if ProfileReset () then
+        AssertEqual ('ProfileWrite: cannot write ''' + Path + '''.', Message);
+    else
+    begin
+        AssertEqual ('', Message);
+        AssertTrue (not Have);
+    end
+
+    AssertTrue (not Exists (Path));
+end
