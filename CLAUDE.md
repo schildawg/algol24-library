@@ -676,6 +676,18 @@ claim about this library should be compiled rather than reasoned about.
   binary, and building the compiler is outside this repository's remit — so the
   Algol-24 half of every unit is unexercised off macOS. Compiling the C is the
   most this project can honestly check by itself.
+- ⚠️ **`profiler` HAS been run on Linux, by the core and not here.** Reported
+  2026-12-24 from an aarch64 Ubuntu 24.04 container, gcc 13, against library
+  v0.6.0 and the core's 0.9.0 branch: `--test profiler.a24` passes all 55 on
+  `algc --ffi` and on `algvm`. A shim's `dlsym` finds the `alg_profile_*` names
+  and `alg_carrier_blocking` in `algvm`, and in a compiled program **only when
+  it is linked with `-rdynamic`**; without the flag it finds none of them. A
+  Linux `algc --ffi` as 0.8.12 builds it exports none either, and 0.9.0's build
+  passes the flag. ⚠️ **So the five shims that probe for
+  `alg_carrier_blocking` take their no-op path on a Linux tree walker before
+  0.9.0, and in any Linux program compiled without the flag.** This is the
+  core's measurement, which is why `REFERENCE.md`'s `ProfileStart` entry states
+  the requirement outright.
 - ⚠️ **Windows has been RUN, once, and what that covers is narrower than
   "supported".** On 2026-11-14, on a Windows 11 machine under MSYS2 MINGW64
   (gcc 16.2, SDL2 2.32, libffi 3.8), with `algc` 0.4.0 built `--ffi` from the
